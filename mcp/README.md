@@ -32,6 +32,15 @@ $env:PYTHONPATH = "mcp"
 python -m binggo_mcp
 ```
 
+## 验证安装
+
+任选与安装方式匹配的一条命令，在仓库根目录运行。检查会初始化 stdio 并列出工具，不调用工具，也不要求控制台已运行。
+
+```bash
+python mcp/smoke_startup.py --requirements-only  # requirements.txt
+python mcp/smoke_startup.py                     # editable package
+```
+
 ## 挂到任意 MCP 客户端（通用示例）
 
 与能正常识别的 stdio 服务对齐时，**务必带 `"type": "stdio"`**（Cursor 等客户端把它当必填；缺了可能直接不加载）。

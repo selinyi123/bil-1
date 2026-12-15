@@ -116,3 +116,34 @@ jobs:
             web/frontend/playwright-report/
             web/frontend/test-results/
           retention-days: 7
+
+  mcp-startup:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        install: [requirements, editable]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install from requirements
+        if: matrix.install == 'requirements'
+        run: python -m pip install -r mcp/requirements.txt
+
+      - name: Install editable package
+        if: matrix.install == 'editable'
+        run: python -m pip install -e mcp/
+
+      - name: Verify requirements startup
+        if: matrix.install == 'requirements'
+        run: python mcp/smoke_startup.py --requirements-only
+
+      - name: Verify editable startup
+        if: matrix.install == 'editable'
+        run: python mcp/smoke_startup.py
