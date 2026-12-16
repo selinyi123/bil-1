@@ -115,6 +115,11 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   - `BilibiliClient(account_context=..., proxy=...)` **同时传两者会抛 ValueError**：
     context 的代理是执行身份的一部分，而显式 `proxy=` 表达的是调用方自己的意图；
     静默采纳任一方都会让另一方失效，属于调用点的错误，不由构造函数替调用方决定。
+  - `BilibiliClient` 默认头里带着登录 Cookie，所以它的出站目标是一张**精确主机白名单**
+    （`COOKIE_EGRESS_HOSTS`，不用 `*.bilibili.com` 通配）：入口 `_http_get/_http_post` 拒绝非 https
+    或非白名单主机，httpx 请求钩子再拒绝离开 B 站域名或降级为 http 的重定向跳转。
+    新增 B 站接口主机时要显式加入白名单；非 B 站服务（通知、LLM、OCR、DS-10、更新检查）
+    一律用各自独立的 httpx 客户端，不经过 `BilibiliClient`（ACCEPTANCE I24）。
   - `context`（`participate` / `participate_triple`）：在 `bound` 基础上再
     `capture_current_account_context(expected_uid=...)` 捕获不可变 Cookie/CSRF/UID/Proxy
     快照，整个任务用同一份凭据。捕获时会**重新**从 Cookie 解析 UID 并要求与绑定 UID 相等，
