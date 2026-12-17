@@ -81,6 +81,7 @@
 | I20 | **任务可寻址** | 等待、取消、终态查询按 job_id，不按 action 猜测目标 |
 | I21 | **维护脚本安全** | 破坏性脚本默认 dry-run，`--apply` 才写入，输出目标/归属/数量 |
 | I22 | **安装器进程安全** | 只操作本安装 PID/路径，不按镜像名全局强杀 |
+| I24 | **登录凭据出站白名单** | `BilibiliClient` 只向 `COOKIE_EGRESS_HOSTS` 中的 https B 站主机发请求，非白名单目标在发出前抛 `CookieEgressDenied`（不参与重试）；重定向每一跳也必须是 https 的 B 站域名；逐请求无状态判定（`tests/test_cookie_egress_allowlist.py`） |
 
 ## 5. 发布验收
 
