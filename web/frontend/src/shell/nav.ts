@@ -3,6 +3,8 @@
 
 import { logDockToggle, qrcodeModal } from "../dom";
 import { hideQrcodeModal, toggleLogDock } from "../jobs/index";
+import { loadProxySettings } from "../settings/page";
+import { loadDataSourceSettings } from "../sources/settings";
 import { playActivitiesEnter, playOverviewEnter, playSourcesEnter, prefersReducedMotion } from "../utils/motion";
 import { loadWatchUsers } from "../watch/index";
 
@@ -11,14 +13,10 @@ let sectionSwitchTimer: number | null = null;
 function refreshSectionData(sectionId: string): void {
   if (sectionId === "sources") {
     loadWatchUsers().catch(() => {});
-    void import("../sources/settings")
-      .then(({ loadDataSourceSettings }) => loadDataSourceSettings())
-      .catch(() => {});
+    void loadDataSourceSettings();
   }
   if (sectionId === "settings") {
-    void import("../settings/page")
-      .then(({ loadProxySettings }) => loadProxySettings())
-      .catch(() => {});
+    void loadProxySettings();
   }
 }
 

@@ -31,7 +31,7 @@ function buildPanel(): HTMLElement {
       <div class="settings-panel-intro">
         <p class="eyebrow">Managed Sources</p>
         <h2 class="section-title">可管理数据源</h2>
-        <p class="section-desc">DS-8 / DS-9 使用 typed 配置保存；DS-10 以脱敏条目增删，带 token 的完整 URL 不会从后端回显。</p>
+        <p class="section-desc">手动清单和话题可直接编辑。外部源只显示脱敏地址和编号，更新失败时可按编号查找。</p>
       </div>
     </div>
     <div class="managed-source-grid">
@@ -66,7 +66,7 @@ function buildPanel(): HTMLElement {
           <div><span class="source-kicker">DS-10</span><h3>外部 API / JSON 源</h3></div>
           <span class="source-count" data-ds10-count>—</span>
         </div>
-        <p class="caption">HTTP(S) URL 可直接添加；file:// 通过 Web 新增时只允许位于 BINGGO_HOME 内。已有 URL 的认证信息与 query value 仅显示为 ***。</p>
+        <p class="caption">HTTP(S) 地址及其跳转目标必须在公网。通过此页面添加的 file:// 文件须位于 BINGGO_HOME 内。</p>
         <div class="managed-source-entry-list" data-ds10-list></div>
         <div class="managed-source-add-row">
           <input class="input" type="password" autocomplete="new-password" data-ds10-input placeholder="https://example.com/lottery.json?token=...">
@@ -121,7 +121,7 @@ function renderDs10(data: NonNullable<SourceSettingsPayload["ds10"]>): void {
     .map(
       (entry) => `
         <div class="managed-source-entry" data-source-entry-id="${escapeHtml(entry.id)}">
-          <span class="source-kind">${escapeHtml(entry.kind.toUpperCase())}</span>
+          <span class="source-kind">${escapeHtml(entry.kind.toUpperCase())} · <code>${escapeHtml(entry.id.slice(0, 12))}</code></span>
           <code title="${escapeHtml(entry.display)}">${escapeHtml(entry.display)}</code>
           <button type="button" class="btn btn-ghost btn-compact btn-pill" data-source-setting-action="remove-ds10" data-source-entry-id="${escapeHtml(entry.id)}">删除</button>
         </div>`,

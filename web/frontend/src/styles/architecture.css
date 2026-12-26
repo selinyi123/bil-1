@@ -118,6 +118,7 @@
 }
 
 .managed-source-entry code {
+  text-transform: none;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;

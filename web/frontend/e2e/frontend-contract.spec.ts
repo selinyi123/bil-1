@@ -180,6 +180,8 @@ test.describe("Frontend contract safety", () => {
     await expect(page.locator("[data-ds8-input]")).toHaveValue("123456789012345678");
     await expect(page.locator("[data-ds9-input]")).toHaveValue("抽奖");
     await expect(page.locator("[data-ds10-list]")).toContainText("https://api.example.com/…?…");
+    await expect(page.locator("[data-ds10-list]")).toContainText("a".repeat(12));
+    await expect(page.locator("[data-ds10-list]")).not.toContainText("a".repeat(13));
     await expect(page.locator("[data-ds10-input]")).toHaveAttribute("type", "password");
   });
 

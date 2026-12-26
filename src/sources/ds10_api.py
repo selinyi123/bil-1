@@ -21,10 +21,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
+import ssl
 import time
+from contextlib import closing
 from pathlib import Path
 
+import httpx
+
 from src.app_paths import config_dir
+from src.source_settings import (
+    external_source_id as _source_key,
+    file_source_path,
+    require_public_ip,
+    validate_external_source,
+)
 from src.sources.common import (
     CheckResult,
     load_source_fingerprint,
@@ -42,15 +53,6 @@ CONTAINER_PLACEHOLDER = "api://sources"
 _HEX_DIGITS = frozenset("0123456789abcdef")
 
 
-def _source_key(source: str) -> str:
-    """源指纹映射的稳定 key：完整 URL 的 sha256 摘要。
-
-    完整 URL 可能携带 ?token= 等凭据，绝不能以明文落库（cv_id 列），
-    因此用哈希作为 map 的 key。
-    """
-    return hashlib.sha256(str(source).encode("utf-8")).hexdigest()
-
-
 def _looks_like_hash_key(key: str) -> bool:
     """判断 key 是否已是 sha256（64 位小写 hex）形式的指纹 key。"""
     return len(key) == 64 and all(c in _HEX_DIGITS for c in key)
@@ -64,7 +66,7 @@ def _read_sources() -> list[str]:
     seen: set[str] = set()
     for line in CONFIG_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
         source = line.strip()
-        if source and source not in seen:
+        if source and not source.startswith("#") and source not in seen:
             seen.add(source)
             sources.append(source)
     return sources
@@ -76,85 +78,105 @@ def _payload_fingerprint(payload: object) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+class _ProxyTargetTLS(ssl.SSLContext):
+    """CONNECT 隧道连接已核验的 IP，证书和 SNI 仍使用外部源域名。"""
+
+    hostname: str
+
+    def wrap_socket(self, *args, **kwargs):
+        kwargs["server_hostname"] = self.hostname
+        return super().wrap_socket(*args, **kwargs)
+
+    def wrap_bio(self, *args, **kwargs):
+        kwargs["server_hostname"] = self.hostname
+        return super().wrap_bio(*args, **kwargs)
+
+
+def _get_public(url: httpx.URL, conditional: dict[str, str]) -> httpx.Response:
+    from src.proxy_config import get_proxy_url
+
+    host = url.raw_host.decode("ascii")
+    port = url.port or (443 if url.scheme == "https" else 80)
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not addresses:
+        raise ValueError("域名解析失败")
+    for entry in addresses:
+        require_public_ip(entry[4][0])
+    # 只连接已检查的 IP，避免第二次域名解析；每跳独立传输，不跨站复用连接或 Cookie。
+    target = url.copy_with(host=addresses[0][4][0], userinfo=b"")
+    req = httpx.Request(
+        "GET", target,
+        headers={"Host": url.netloc.decode("ascii"), **conditional},
+        extensions={"timeout": httpx.Timeout(20.0).as_dict(), "sni_hostname": host},
+    )
+    if url.userinfo:
+        req = next(httpx.BasicAuth(url.username, url.password).auth_flow(req))
+    proxy = get_proxy_url()
+    verify: bool | ssl.SSLContext = True
+    if proxy and url.scheme == "https":
+        verify = _ProxyTargetTLS(ssl.PROTOCOL_TLS_CLIENT)
+        verify.hostname = host
+        verify.load_default_certs()
+    # 直接调用传输层，避免 HTTP 客户端将带签名路径的完整 URL 记入 INFO 日志。
+    with httpx.HTTPTransport(proxy=proxy, verify=verify, trust_env=False) as transport:
+        with closing(transport.handle_request(req)) as response:
+            if response.status_code == 200:
+                response.read()
+            return response
+
+
 def _fetch_payload_with_meta(
     source: str, prev_meta: dict | None
 ) -> tuple[object | None, dict[str, str]]:
-    """拉取单个外部源，返回 (payload, meta)。
-
-    - payload 为 None 表示 HTTP 304（条件请求命中，内容未变化）；
-    - meta 记录用于下次条件请求的 ETag / Last-Modified（HTTP）或 mtime（file://）；
-    - 失败抛 RuntimeError。
-    """
-    prev_meta = prev_meta or {}
-    if source.startswith("file://"):
-        # 兼容 file:///C:/path、file://C:/path 与 file:///abs/path 三种写法
-        from urllib.parse import urlparse
-
-        parsed = urlparse(source)
-        netloc = parsed.netloc
-        raw_path = parsed.path
-        if len(netloc) == 2 and netloc[1] == ":":
-            # Windows: "file://C:/..." 的盘符被解析进 netloc → C:/...
-            raw_path = netloc + raw_path
-        elif len(raw_path) >= 3 and raw_path[0] == "/" and raw_path[2] == ":":
-            # Windows: "file:///C:/..." → C:/...
-            raw_path = raw_path[1:]
-        path = Path(raw_path)
-        if not path.exists():
-            raise RuntimeError(f"外部源文件不存在: {path}")
-        try:
+    """仅带源摘要与固定原因报错；None 专指有效的条件请求 304。"""
+    ref = _source_key(source)[:12]
+    reason = "外部源地址无效"
+    try:
+        value = validate_external_source(source, web_safe_file=False)
+        if value.lower().startswith("file://"):
+            reason = "外部源读取失败"
+            path = file_source_path(value)
             text = path.read_text(encoding="utf-8", errors="replace")
-            mtime = str(int(path.stat().st_mtime))
-        except OSError as exc:
-            raise RuntimeError(f"外部源读取失败: {source}: {exc}") from exc
-        try:
-            payload = json.loads(text)
-        except (ValueError, TypeError) as exc:
-            raise RuntimeError(f"外部源 JSON 解析失败: {source}") from exc
-        return payload, {"mtime": mtime}
-
-    import httpx
-
-    from src.proxy_config import get_proxy_url
-
-    proxy = get_proxy_url()
-    headers: dict[str, str] = {}
-    etag = prev_meta.get("etag") or ""
-    last_modified = prev_meta.get("lm") or ""
-    if etag:
-        headers["If-None-Match"] = etag
-    elif last_modified:
-        headers["If-Modified-Since"] = last_modified
-    try:
-        response = httpx.get(
-            source,
-            timeout=20.0,
-            follow_redirects=True,
-            proxy=proxy,
-            headers=headers,
-        )
-    except (httpx.HTTPError, OSError) as exc:
-        # ConnectError / TimeoutException 等 transport 异常统一包装为
-        # RuntimeError：外层 check_update 只捕获 RuntimeError 做单源降级，
-        # 避免某个源断连中断整个 DS-10。
-        raise RuntimeError(f"外部源请求失败: {source}: {exc}") from exc
-    if response.status_code == 304:
-        # 条件请求命中：内容与上次相同
-        return None, {}
-    if response.status_code != 200:
-        raise RuntimeError(f"外部源 HTTP {response.status_code}: {source}")
-    try:
-        payload = json.loads(response.text)
-    except (ValueError, TypeError) as exc:
-        raise RuntimeError(f"外部源 JSON 解析失败: {source}") from exc
-    meta: dict[str, str] = {}
-    new_etag = response.headers.get("ETag") or ""
-    new_lm = response.headers.get("Last-Modified") or ""
-    if new_etag:
-        meta["etag"] = new_etag
-    if new_lm:
-        meta["lm"] = new_lm
-    return payload, meta
+            meta = {"mtime": str(int(path.stat().st_mtime))}
+        else:
+            url = httpx.URL(value)
+            conditional = {}
+            if prev_meta and prev_meta.get("etag"):
+                conditional["If-None-Match"] = prev_meta["etag"]
+            elif prev_meta and prev_meta.get("lm"):
+                conditional["If-Modified-Since"] = prev_meta["lm"]
+            reason = "外部源请求失败或目标非公网"
+            for _ in range(6):
+                response = _get_public(url, conditional)
+                if not response.has_redirect_location:
+                    break
+                nxt = url.join(response.headers["location"])
+                if nxt.scheme not in {"http", "https"} or (url.scheme == "https" and nxt.scheme != "https"):
+                    raise ValueError
+                validate_external_source(str(nxt))
+                if (url.scheme, url.netloc) != (nxt.scheme, nxt.netloc):
+                    conditional = {}
+                    nxt = nxt.copy_with(userinfo=b"")
+                url = nxt
+            else:
+                raise ValueError
+            if response.status_code == 304 and conditional:
+                return None, {}
+            if response.status_code != 200:
+                reason = f"外部源 HTTP {response.status_code}"
+                raise ValueError
+            text = response.text
+            meta = {key: response.headers[name] for key, name in (
+                ("etag", "ETag"), ("lm", "Last-Modified")
+            ) if response.headers.get(name)}
+        reason = "外部源 JSON 解析失败"
+        payload = json.loads(text)
+        if payload is None:
+            raise ValueError
+        return payload, meta
+    except (OSError, ValueError, TypeError, RuntimeError, ImportError,
+            httpx.HTTPError, httpx.InvalidURL):
+        raise RuntimeError(f"{reason} [{ref}]") from None
 
 
 def _load_prev_fp_map() -> dict[str, dict[str, str]]:
