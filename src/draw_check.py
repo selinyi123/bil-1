@@ -25,8 +25,8 @@ from src.message_types import DmSession, MessageEntry, MessageType
 from src.notify import load_notify_config, send_notify
 
 DEFAULT_KEYWORDS = [
-    "~预约成功|预约主题|预约已成功",
     "中奖|恭喜|获得|幸运|抽中|奖品|填写地址|核对信息",
+    "~预约成功|预约主题|预约已成功",
 ]
 
 _DM_LIMIT = 20

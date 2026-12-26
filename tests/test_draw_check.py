@@ -1,6 +1,9 @@
 """中奖深检（draw_check）测试。"""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from src.draw_check import DEFAULT_KEYWORDS, check_prize_draw, judge_keywords
 from src.message_types import MessageEntry, MessageType
 
@@ -14,6 +17,13 @@ def test_judge_keywords_blacklist_overrides() -> None:
     patterns2 = ["中奖", "~中了但取消"]
     assert judge_keywords("中奖了", patterns2) is True
     assert judge_keywords("中了但取消", patterns2) is False
+
+
+def test_default_reservation_exclusion_beats_generic_congratulations() -> None:
+    template = Path(__file__).resolve().parents[1] / "config" / "notify.json.example"
+    assert json.loads(template.read_text(encoding="utf-8"))["keywords"] == DEFAULT_KEYWORDS
+    assert not judge_keywords("恭喜你预约成功，开奖后将通知你")
+    assert judge_keywords("恭喜你中奖，请填写地址")
 
 
 def test_judge_keywords_empty() -> None:
