@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import re
+import runpy
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from src.update_check import GITHUB_API_LATEST, GITHUB_RELEASES_PAGE, GITHUB_REPO, check_for_updates
 
@@ -28,6 +30,16 @@ def test_all_distribution_entries_use_the_project_repository():
         spec = (root / f"packaging/{os_name}/binggo.spec").read_text(encoding="utf-8")
         configs = re.findall(r'root / "config" / "([^"]+)"', spec)
         assert configs and all((root / "config" / name).is_file() and name.endswith(".example") for name in configs)
+
+
+def test_windows_icon_includes_small_and_large_sizes(tmp_path):
+    folder = Path(__file__).resolve().parents[1] / "packaging/windows"
+    generate = runpy.run_path(str(folder / "generate_icon.py"))["main"]
+    output = tmp_path / "binggo.ico"
+    generate(output)
+    for path in (output, folder / "binggo.ico"):
+        with Image.open(path) as image:
+            assert image.ico.sizes() == {(n, n) for n in (16, 24, 32, 48, 64, 128, 256)}
 
 
 class _FakeResp:
