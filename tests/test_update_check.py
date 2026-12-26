@@ -1,8 +1,29 @@
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import httpx
 
-from src.update_check import check_for_updates
+from src.update_check import GITHUB_API_LATEST, GITHUB_RELEASES_PAGE, GITHUB_REPO, check_for_updates
+
+
+def test_all_distribution_entries_use_the_project_repository():
+    root = Path(__file__).resolve().parents[1]
+    assert GITHUB_REPO == "selinyi123/bil-1"
+    url = f"https://github.com/{GITHUB_REPO}"
+    assert GITHUB_API_LATEST == f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    assert GITHUB_RELEASES_PAGE == f"{url}/releases"
+    page = (root / "web/frontend/index.html").read_text(encoding="utf-8")
+    assert f'href="{url}"' in page and f'id="open-releases" href="{url}/releases"' in page
+    installer = (root / "packaging/windows/installer.iss").read_text(encoding="utf-8")
+    assert f'#define AppURL "{url}"' in installer
+    assert "AppUpdatesURL={#AppURL}/releases" in installer
+    assert "taskkill" not in installer.lower() and "CloseApplications=force" not in installer
+    for os_name in ("windows", "macos"):
+        spec = (root / f"packaging/{os_name}/binggo.spec").read_text(encoding="utf-8")
+        configs = re.findall(r'root / "config" / "([^"]+)"', spec)
+        assert configs and all((root / "config" / name).is_file() and name.endswith(".example") for name in configs)
 
 
 class _FakeResp:
@@ -37,14 +58,15 @@ class _FakeClient:
 
 
 def test_check_update_available(monkeypatch) -> None:
+    download = f"{GITHUB_RELEASES_PAGE}/download/v4.0.3/Binggo-Setup-win64.exe"
     payload = {
         "tag_name": "v4.0.3",
-        "html_url": "https://github.com/luovicter-collab/bilibinggo/releases/tag/v4.0.3",
+        "html_url": f"{GITHUB_RELEASES_PAGE}/tag/v4.0.3",
         "body": "notes",
         "assets": [
             {
                 "name": "Binggo-Setup-win64.exe",
-                "browser_download_url": "https://example.com/setup.exe",
+                "browser_download_url": download,
             }
         ],
     }
@@ -57,7 +79,8 @@ def test_check_update_available(monkeypatch) -> None:
     assert result.ok is True
     assert result.update_available is True
     assert result.latest == "4.0.3"
-    assert result.download_url == "https://example.com/setup.exe"
+    assert result.release_url == f"{GITHUB_RELEASES_PAGE}/tag/v4.0.3"
+    assert result.download_url == download
     assert "4.0.3" in result.message
 
 
@@ -66,7 +89,7 @@ def test_check_already_latest(monkeypatch) -> None:
         "tag_name": "v4.0.2",
         "html_url": "https://github.com/example/releases/tag/v4.0.2",
         "body": "",
-        "assets": [],
+        "assets": [{"name": "Binggo-macos-arm64.dmg", "browser_download_url": "https://example.org/fake.dmg"}],
     }
     monkeypatch.setattr("src.update_check.get_version", lambda: "4.0.2")
     monkeypatch.setattr(
@@ -76,6 +99,8 @@ def test_check_already_latest(monkeypatch) -> None:
     result = check_for_updates(platform="macos")
     assert result.ok is True
     assert result.update_available is False
+    assert result.release_url == GITHUB_RELEASES_PAGE
+    assert result.download_url is None
     assert "最新" in result.message
     assert "dmg" in (result.hint or "").lower() or "macOS-arm64" in (result.hint or "")
 

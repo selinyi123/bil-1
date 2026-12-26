@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -57,14 +58,14 @@ def _platform_hint(platform: str) -> str:
     return "请到 GitHub Releases 下载对应平台安装包"
 
 
-def _pick_download_url(assets: list[Any], platform: str) -> str | None:
+def _pick_download_url(assets: list[Any], platform: str, tag: str) -> str | None:
     names: list[tuple[str, str]] = []
     for item in assets:
         if not isinstance(item, dict):
             continue
         name = str(item.get("name") or "")
         url = str(item.get("browser_download_url") or "")
-        if name and url:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", name) and url == f"{GITHUB_RELEASES_PAGE}/download/{tag}/{name}":
             names.append((name.lower(), url))
     if platform == "windows":
         for key in ("setup-win64", "portable-win64", "win64"):
@@ -178,14 +179,17 @@ def check_for_updates(*, platform: str | None = None) -> UpdateCheckResult:
     latest = strip_v_prefix(tag) if tag else None
     if latest == "":
         latest = None
-    release_url = str(payload.get("html_url") or "").strip() or GITHUB_RELEASES_PAGE
+    safe_tag = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", tag)
+    release_url = GITHUB_RELEASES_PAGE
+    if safe_tag and payload.get("html_url") == f"{GITHUB_RELEASES_PAGE}/tag/{tag}":
+        release_url = payload["html_url"]
     body = str(payload.get("body") or "").strip()
     notes = None
     if body:
         excerpt = body[:_NOTES_MAX] + ("…" if len(body) > _NOTES_MAX else "")
         notes = redact_text(excerpt)
     assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
-    download_url = _pick_download_url(assets, plat)
+    download_url = _pick_download_url(assets, plat, tag) if safe_tag else None
 
     if not latest:
         return UpdateCheckResult(
