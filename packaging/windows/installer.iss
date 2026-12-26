@@ -25,6 +25,7 @@ OutputBaseFilename=Binggo-Setup-win64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=binggo.ico
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExeName}
 PrivilegesRequired=lowest

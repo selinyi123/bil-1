@@ -5,7 +5,7 @@ from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 root = Path(SPECPATH).resolve().parents[1]
-icon_path = Path(SPECPATH).resolve().parent / "binggo.ico"
+icon_path = Path(SPECPATH).resolve() / "binggo.ico"
 
 datas = [
     # 生产前端：仅 dist + favicon（勿打包 frontend/node_modules 或 backup）
@@ -91,7 +91,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(icon_path) if icon_path.exists() else None,
+    icon=str(icon_path),
 )
 
 coll = COLLECT(

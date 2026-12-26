@@ -19,6 +19,10 @@ def test_all_distribution_entries_use_the_project_repository():
     installer = (root / "packaging/windows/installer.iss").read_text(encoding="utf-8")
     assert f'#define AppURL "{url}"' in installer
     assert "AppUpdatesURL={#AppURL}/releases" in installer
+    assert "SetupIconFile=binggo.ico" in installer
+    spec_win = (root / "packaging/windows/binggo.spec").read_text(encoding="utf-8")
+    assert 'Path(SPECPATH).resolve() / "binggo.ico"' in spec_win
+    assert "icon=str(icon_path)," in spec_win
     assert "taskkill" not in installer.lower() and "CloseApplications=force" not in installer
     for os_name in ("windows", "macos"):
         spec = (root / f"packaging/{os_name}/binggo.spec").read_text(encoding="utf-8")
