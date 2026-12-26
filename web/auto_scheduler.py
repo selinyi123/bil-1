@@ -205,6 +205,7 @@ class AutoScheduler:
     def __init__(self, job_runner: JobRunner | None = None) -> None:
         self._runner = job_runner or runner
         self._lock = threading.Lock()
+        self._lifecycle = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._logs: deque[LogEntry] = deque(maxlen=200)
@@ -241,17 +242,20 @@ class AutoScheduler:
         调度器自身重启即停，开关比它活得久没有意义——那会造成"我以为没开轮转，
         一按启动就开始用多个号操作"。默认关闭，每次启动显式勾选。
         """
-        with self._lock:
-            if self._thread and self._thread.is_alive() and self._status.state == "running":
+        with self._lifecycle:
+            return self._start(rotate_accounts)
+
+    def _start(self, rotate_accounts: bool) -> dict[str, Any]:
+        if self._thread and self._thread.is_alive():
+            if not self._stop_event.is_set():
                 raise RuntimeError("调度器已在运行")
+            self._thread.join()
         # 轮转判定会写日志，必须在"已在运行"检查之后：否则对运行中的调度器
         # 再点一次启动，会先往运维日志里写一条轮转结论，再抛"调度器已在运行"。
         pool = self._rotation_pool() if rotate_accounts else []
         rotate = bool(rotate_accounts) and self._rotation_is_available(pool)
         with self._lock:
-            if self._status.state == "fatal":
-                self._status.fatal_error = None
-            self._stop_event.clear()
+            self._stop_event = threading.Event()
             self._status.state = "running"
             self._status.message = "调度器运行中"
             self._status.started_at = _now_iso()
@@ -323,23 +327,30 @@ class AutoScheduler:
 
     def stop(self, *, reason: str = "用户停止") -> dict[str, Any]:
         """只停止本调度器，绝不取消抽奖端任务。"""
-        self._stop_event.set()
-        with self._lock:
-            if self._status.state == "running":
-                self._status.state = "stopped"
-                self._status.message = reason
-                self._status.stopped_at = _now_iso()
-                self._status.current_phase = ""
-                self._status.refresh_pipeline = _idle_pipeline()
-        self._log("warn", f"调度器已停止：{reason}")
-        self._schedule_auto_snapshot(force=True)
-        return self.get_status()
+        with self._lifecycle:
+            with self._lock:
+                self._stop_event.set()
+            # 只等调度线程退出，不能持有它需要的状态锁，也不等待或取消 Job。
+            if self._thread and self._thread.is_alive():
+                self._thread.join()
+            with self._lock:
+                if self._status.state == "running":
+                    self._status.state = "stopped"
+                    self._status.message = reason
+                    self._status.stopped_at = _now_iso()
+                    self._status.current_phase = ""
+                    self._status.refresh_pipeline = _idle_pipeline()
+            self._log("warn", f"调度器已停止：{reason}")
+            self._schedule_auto_snapshot(force=True)
+            return self.get_status()
 
     def _fatal(self, message: str) -> None:
-        self._stop_event.set()
         with self._lock:
+            if self._stop_event.is_set():
+                return
+            self._stop_event.set()
             self._status.state = "fatal"
-            self._status.message = "因任务撞车或严重错误已停机"
+            self._status.message = "因严重错误已停机"
             self._status.fatal_error = message
             self._status.stopped_at = _now_iso()
             self._status.current_phase = "已停机"
@@ -416,6 +427,8 @@ class AutoScheduler:
 
                         def _fire() -> None:
                             with self._lock:
+                                if self._snapshot_timer is not threading.current_thread():
+                                    return
                                 self._snapshot_timer = None
                                 if not self._snapshot_pending:
                                     return
@@ -558,6 +571,8 @@ class AutoScheduler:
         self._log("info", f"三连参与刻度 {key}{suffix}")
         try:
             outcome = self._click_and_wait("participate_triple", rotate_to_uid=rotate_to_uid)
+            if self._stop_event.is_set() and not outcome.get("job"):
+                return
             self._done_triple.add(key)
             with self._lock:
                 self._status.triple_slot_key = key
@@ -605,11 +620,13 @@ class AutoScheduler:
         self._set_phase("中奖深检", f"触发中奖深检 {key}{suffix}")
         self._log("info", f"中奖深检刻度 {key}{suffix}")
         try:
-            self._click_and_wait("check_prize", rotate_to_uid=rotate_to_uid)
+            outcome = self._click_and_wait("check_prize", rotate_to_uid=rotate_to_uid)
+            if self._stop_event.is_set() and not outcome.get("job"):
+                return
             self._done_check_prize.add(key)
             with self._lock:
                 self._status.check_prize_slot_key = key
-            self._set_phase("等待下一刻度", "中奖深检已完成")
+            self._set_phase("等待下一刻度", (outcome or {}).get("message") or "中奖深检已完成")
         except CollisionError as exc:
             self._log("warn", f"中奖深检刻度 {key} 撞车已跳过：{exc}")
             self._done_check_prize.add(key)
@@ -633,6 +650,8 @@ class AutoScheduler:
             raise ValueError(f"禁止的操作：{action}")
 
         label = ACTION_LABELS.get(action, action)
+        if self._stop_event.is_set():
+            return {"skipped": True, "message": "调度已停止", "job": None}
         self._set_phase(f"点击：{label}", f"正在点击「{label}」")
         self._log("info", f"点击按钮：{label} ({action})")
 
@@ -657,18 +676,16 @@ class AutoScheduler:
             return {"skipped": True, "message": str(exc), "job": None}
 
         params = {"from_auto": True} if action == "participate_triple" else {}
-        job_id = self._runner.try_start(
-            action,
-            params,
-            source="auto",
-            account_uid=str(effective_uid),
-            # 轮转时按 uid 直接取该账号凭据，不切 active、不动 cookies.txt
-            capture_uid=rotate_to_uid,
-        )
-        if job_id is None:
-            raise CollisionError(f"点击「{label}」失败：已有任务正在运行")
-
+        # 账号检查可能耗时，停止和投递必须在同一把锁里决定先后。
         with self._lock:
+            if self._stop_event.is_set():
+                return {"skipped": True, "message": "调度已停止", "job": None}
+            job_id = self._runner.try_start(
+                action, params, source="auto", account_uid=str(effective_uid),
+                capture_uid=rotate_to_uid,
+            )
+            if job_id is None:
+                raise CollisionError(f"点击「{label}」失败：已有任务正在运行")
             self._status.last_click = {
                 "action": action,
                 "label": label,
@@ -682,6 +699,8 @@ class AutoScheduler:
             self._set_pipeline(active=True, step_index=pipeline_index, waiting=True)
 
         final = self._wait_until_terminal(job_id, label)
+        if self._stop_event.is_set():
+            return {"skipped": True, "message": "调度已停止", "job": final or {"id": job_id}}
         state = str(final.get("state") or "")
         msg = str(final.get("message") or "")
         result = final.get("result") if isinstance(final.get("result"), dict) else {}
@@ -705,7 +724,7 @@ class AutoScheduler:
         """按 job id 只读轮询至终态。绝不 cancel。"""
         deadline = time.monotonic() + JOB_POLL_TIMEOUT_SEC
         self._set_phase(f"等待结束：{label}", f"已点击「{label}」，等待抽奖端自行结束…")
-        time.sleep(0.8)
+        self._stop_event.wait(0.8)
         last: dict[str, Any] = {}
         while not self._stop_event.is_set():
             if time.monotonic() > deadline:
