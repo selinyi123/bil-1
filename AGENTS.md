@@ -36,7 +36,7 @@ src/                    领域层（不依赖 web）
   lottery_actions.py    动作执行（like/follow/favorite/repost/comment）、ActionResult(extra)
   sources/              DS-1~10 数据源（fingerprint 增量、checkpoint）
   source_settings.py    DS-8/9/10 Web 受控配置（file:// 仅限 BINGGO_HOME、URL 脱敏）
-  db/                   SQLite（schema v4）、activity_store、participation_store
+  db/                   SQLite（schema v5，含 cleanup_ownership）、activity_store、participation_store
   clear_follows.py      清理（exact ownership：只删 created_dynamic_id 匹配的转发）
   draw_check.py         中奖深检（送达确认后才 mark read）
   notify.py             15 渠道通知（_http_ok 业务码校验、飞书官方签名）
@@ -78,20 +78,20 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 ## Architecture（承重模块）
 
 1. **身份统一**：`src/bilibili_auth.resolve_effective_uid()` = BILI_COOKIE env > 账号池活跃 > cookies.txt；`account_pool` 多账号 + 账号级 proxy；UI 显示 uid 必须等于实际请求身份。
-2. **参与链路**：`participation.py` 编排 → `lottery_actions.execute_full_participation` 执行（ActionResult 记录，repost 带 `extra.created_dynamic_id`）；结果经 `record_participation_outcome_unlocked` **单事务**写三表。
+2. **参与链路**：`participation.py` 编排 → `lottery_actions.execute_full_participation` 执行（ActionResult 记录，repost 带 `extra.created_dynamic_id`）；结果经 `record_participation_outcome_unlocked` **单事务**保存动作、清理归属与参与状态。
 3. **数据源**：DS-1~10 各自 `check_update()` → fingerprint/checkpoint 增量（cv_id 列）→ `refresh_all` 聚合；空批次/清空配置也推进指纹。
 4. **任务模型**：`job_runner`（状态机 + error_kind）← `auto_scheduler`（定时）与 `actions.run_action`（UI）；三连用 `fail_fast_event` 与用户取消分离。
 5. **安全边界**：`LocalControlPlaneGuard`（Host/Origin 校验）；通知凭据脱敏 + `write_text_secret`；`clear_follows` exact ownership + 默认 dry_run。
 
 ## Conventions（必须遵守）
 
-- **清理/删除类操作**：默认 `dry_run=True`；删除前必须归属校验（只删 Binggo 创建的动态，`created_dynamic_id` 精确匹配，旧记录按源 id 兼容）；白名单同时保护删除与取关。
+- **清理/删除类操作**　默认 `dry_run=True`。按账号从 `cleanup_ownership` 核对新建转发 ID 或新增关注及分区。旧源 ID 仅限迁移时有证据且完整扫描后同源唯一的转发。白名单同时保护删除与取关。
 - **凭据**：GET 永不回显真实 secret（`sanitize_config_secrets` 覆盖 bot_token/pass/push）；PUT 恢复后响应**再次 sanitize**；`notify.json` 走 `write_text_secret`。
 - **读函数不写库**：`load_payload` 纯读；seed/过期状态更新用显式函数（`seed_activities_if_empty`/`refresh_expired_activity_statuses`）。
-- **参与副作用**：参与无预演模式，调用即真实执行（预演只保留给清理这类破坏性操作）；`follow` 失败后不创建/移动关注分区；内部业务失败**绝不 set cancel_event**（终态 `error`/`error_kind=business_partial`）。
+- **参与副作用**　参与会真实执行。单条和三连显式拒绝 `dry_run` / `dryRun`。未知状态跳过对应写入。非幂等 POST 回执不明时不重发，保留已确认的动作。仅确认新增关注才可建分区或移入。内部业务失败不得设置 `cancel_event`。
 - **schema**：未来版本 DB 在任何写操作前 hard fail，绝不自动降级；`init_db` 顺序 = 读版本→hard fail→迁移→create_all。
 - **Web mutation**：Job 运行中 fail-closed（`_reject_mutation_while_job_running`）；不得绕过 Host/Origin 校验；按资源冲突收窄的方向见 ACCEPTANCE I18。
-- **事务**：参与结果三表（actions/participations/activities）必须同一 session 事务。
+- **事务**　参与动作、`cleanup_ownership`、参与状态及适用的活动更新必须在同一 session 事务里提交。展示日志的 500 条上限不适用于清理归属。
 - **`BilibiliClient()` 的身份是隐式的**：裸构造 = 环境身份（按 `resolve_effective_uid()` 解析），
   `BilibiliClient(account_context=ctx)` = 冻结身份。**两者在调用点看不出区别**，全仓 28 个构造点
   只有 5 个传 context（`actions.py` 的三个 `context` action，加 `account_service` 的轮转前置校验）。

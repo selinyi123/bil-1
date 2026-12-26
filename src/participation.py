@@ -114,15 +114,11 @@ def record_participation_outcome_unlocked(
     account_uid: str | int | None = None,
     mark_joined: bool,
 ) -> None:
-    """在单个 DB 事务内落盘一次参与结果，保证三表一致。
+    """在同一事务内记录动作及独立的清理归属，再按需更新参与状态。
 
-    (a) participation_actions 动作日志（复用 ParticipationActionRow 构造，含按 uid 裁剪）；
-    (b) participations 置为已参加（uid + dynamic_id 复合主键 upsert）；
-    (c) activities 活动状态置为已参加（与 mark_enriched_joined 相同的写入结果）。
-
-    调用方须持有 user_data_thread_lock（仅进程内线程互斥）。任一子步骤抛错时整体回滚，
-    避免此前多次独立提交造成的部分写入不一致。仅在 mark_joined 时写入
-    participations 与 activities（动作日志始终写入）。
+    调用方须持有 user_data_thread_lock。整场失败也保留已确认动作的归属。
+    仅 mark_joined 时更新账号参与记录，只有旧式未绑定账号的调用才更新共享活动。
+    任何一步失败均回滚本次本地事务。
     """
     explicit_account = account_uid is not None
     uid = str(account_uid) if explicit_account else participation_uid()

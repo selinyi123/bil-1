@@ -37,12 +37,12 @@
 |---|---|---|
 | F1 | 扫码登录 → 账号池登记 | `accounts/{uid}.txt` 生成、active 指向该 uid、UI 显示与实际请求身份一致 |
 | F2 | BILI_COOKIE env 存在时 | 切号被拒（明确提示）、logout 返回明确错误、扫码仅登记不切换 |
-| F3 | 参与活动 | actions 记录完整；repost 成功记录 `extra.created_dynamic_id`；participations/activities 三表一致（单事务） |
-| F4 | `dry_run=true` 参与 | **零副作用**：不调用写接口、不持久化、活动库 joined 不变、返回"将执行"清单 |
+| F3 | 参与活动 | 确认成功的转发独立保留 ID，后续失败或取消不丢失。回执不明时标记待核实，不提供一键重试。只有明确新建的关注可移入分区 |
+| F4 | 旧参与预演参数 | 单条、三连按准入规则通过后，参数含 `dry_run` 或 `dryRun` 时返回 HTTP 400。不得创建任务、发送参与请求或写参与状态 |
 | F5 | 三连参与 | 内部失败 → job `error`（`error_kind=business_partial`），`result.partial_failure` 含已完成活动与已开始动作；用户取消 → `cancelled` |
 | F6 | 一键更新 refresh_all | 全部源失败 → `ok=False`；部分失败 → 消息明示；内容未变不触发流水线 |
-| F7 | 清理 clear_follows | 默认预演；只删 `created_dynamic_id` 匹配的转发；手动转发不删；白名单保护；实时收缩分页全量处理且不死循环（回归场景规模见 docs/14 A-01） |
-| F8 | 中奖深检 | 至少一渠道送达后才 mark DM read；全部失败保留未读；`delivered`/`acknowledged` 准确 |
+| F7 | 清理 clear_follows | 默认预演。第 501 条日志不得挤掉归属。已知 ID 精确匹配，历史兼容只允许完整快照内同源唯一。先读取再清理，同账号同分区有新增证据才取关，白名单同时保护两类操作 |
+| F8 | 中奖深检 | 使用已保存规则，空列表停用。区分零命中、部分读取、全部失败及通知未确认。会话内全部未读来信连续且与快照相符、通知送达后才标记。20 条完整允许，21 条保留未读，仅 @ 命中无需标记 |
 | F9 | 数据源管理（Web） | DS-8/9 typed 保存；DS-10 脱敏增删；file:// 仅限 BINGGO_HOME；Job 运行中 mutation 被拒 |
 | F10 | 通知 | 仅 HTTP 2xx 且业务码通过才记"已发送"；3xx/业务码异常不记 sent；飞书签名官方算法；配置凭据不回显 |
 | F11 | 调度重启 | `stop()` 后旧 Scheduler generation 不再写状态/投递；快速 stop→start 同时最多一个 loop |
@@ -51,7 +51,7 @@
 | F14 | 导入一致性 | DS/WATCH 快照失败时核心导入不留下无标记提交；失败可重试或显式 `partial_commit` |
 | F15 | DS-10 网络边界 | 默认拒绝 loopback/private/link-local/multicast/unspecified 和重定向私网；异常不含原始 URL |
 | F16 | 发布入口 | update API、前端 Release、installer、测试全部指向 `selinyi123/bil-1` |
-| F17 | 维护/安装归属 | 脚本默认 dry-run；installer 只终止本安装实例；launcher 用 runtime/contract/version 识别服务 |
+| F17 | 维护和安装归属 | 脚本默认预演。安装器遇到运行中的本应用应提示关闭，不按进程名终止程序。启动器打开浏览器前核对运行信息、版本和数据目录，新服务须匹配子进程。安装覆盖及启动验证须另列证据 |
 | F18 | Job 账号绑定 | UI/auto 创建的非 login Job 持久化服务端 `account_uid`；执行前 UID 不一致时以 `error_kind=identity` 失败，且不调用 `run_action`；历史任务保持 NULL |
 
 ## 4. 安全与不变量验收（来自历轮 review，必须始终成立）
@@ -66,18 +66,18 @@
 | I6 | **源健康** | 全部数据源失败永不返回 success；DS-10 全失败显式抛错 |
 | I7 | **schema 兼容** | 未来版本 DB 在任何写操作前 hard fail；绝不自动降级回写；meta 行丢失 fail-closed |
 | I8 | **通知确认** | provider 未确认成功（非 2xx、业务码失败/无法解析）绝不进入 `sent` |
-| I9 | **dry_run 贯穿** | HTTP `dry_run=true` 必须传到底层；预演零副作用：不执行外部参与写操作、不写参与状态、不改变活动库 joined 状态 |
+| I9 | **预演边界** | 参与拒绝预演参数。清理缺省为预演，只有显式布尔 `dry_run=false` 才可删除或取关。预演不撤销归属 |
 | I10 | **读函数无写副作用** | 读路径函数不得写库；seed/过期状态更新走显式函数 |
-| I11 | **事务原子** | 参与结果三表（actions/participations/activities）同一事务；crash 不产生"已参加"不一致 |
+| I11 | **事务原子** | 参与动作、清理归属、参与状态和适用的活动更新同一事务，任一写入失败不得留下局部提交 |
 | I12 | **Web 防护** | Host 非回环 / mutation 带非本机 Origin → 403（LocalControlPlaneGuard） |
 | I13 | **数据源沙箱** | Web 新增 file:// 仅限 BINGGO_HOME（percent-encoding 解码后校验） |
-| I14 | **重试语义** | WBI/明确幂等读请求可按瞬态错误重试；业务码错误不重试；非幂等写遇到结果未知不得自动重发 |
-| I15 | **探测三态** | True/False/Unknown 明确区分；Unknown 不触发关注/收藏/转发/评论写副作用 |
+| I14 | **重试语义** | 幂等读取可按瞬态错误重试。非幂等 POST 仅对平台明确拒绝的限流业务码 -352、-509 在同一请求内退避。超时、HTTP 错误、跳转及异常回包不重发 |
+| I15 | **探测三态** | 区分已执行、未执行和未知。未知不触发对应的点赞、关注、收藏、转发、评论或预约。读取不完整也不能证明尚未执行 |
 | I16 | **调度代际** | stop 返回后旧 generation 不再发布事件或投递任务；同一时刻最多一代活跃 |
 | I17 | **导入原子性** | 核心表与 DS/WATCH 快照同一事务，或显式 staged/partial_commit/resume，不得无标记半导入 |
 | I18 | **mutation 门禁** | Job 运行期间不得变更该 Job 绑定的执行上下文或与其存在资源冲突的数据；当前实现以全量 fail-closed 满足（运行中所有 mutation 返回 JOB_BUSY），安全例外显式 allowlist；若按资源冲突收窄，必须保持 fail-closed 语义并补逐路由测试 |
 | I23 | **Job 身份冻结** | `account_uid` 只能由服务端在创建时绑定，禁止从 `params` 注入；worker 在 `run_action` 前核验当前有效 UID，匹配才执行，NULL 仅兼容 login/历史任务 |
-| I19 | **DS-10 网络与日志** | 目标地址和每次重定向经过网络策略；原始 URL 不进入异常、Job、SSE、诊断和前端 |
+| I19 | **DS-10 网络与日志** | 检查每跳全部 DNS 结果，连接核验过的公网地址，保持域名证书校验，跨站不传旧认证。原始 URL 不进入异常、Job、SSE、诊断和前端 |
 | I20 | **任务可寻址** | 等待、取消、终态查询按 job_id，不按 action 猜测目标 |
 | I21 | **维护脚本安全** | 破坏性脚本默认 dry-run，`--apply` 才写入，输出目标/归属/数量 |
 | I22 | **安装器进程安全** | 只操作本安装 PID/路径，不按镜像名全局强杀 |

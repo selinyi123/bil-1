@@ -30,7 +30,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 | | `lottery_actions.py` | 动作执行 + `ActionResult(extra)`（created_dynamic_id） |
 | | `clear_follows.py` | 清理（exact ownership、默认 dry_run、分区取关） |
 | | `draw_check.py` / `notify.py` | 中奖深检（送达确认）、15 渠道通知（业务码校验） |
-| | `db/` | SQLite schema v4、activity/participation store、import、snapshots |
+| | `db/` | SQLite schema v5、activity/participation store、import、snapshots |
 | API `web/` | `app.py` | FastAPI 路由 + 中间件链（AssetCache→ApiContract→LocalControlPlaneGuard） |
 | | `actions.py` | run_action 统一执行器（refresh_all/participate/三连/check_prize/clear_follows…） |
 | | `product_routes.py` | 新架构路由（source-settings、settings/proxy） |
@@ -41,15 +41,16 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 | | `scripts/` | 约 30 个运维/迁移/调试脚本 |
 | | `packaging/` | Windows/macOS 打包（build.ps1、binggo.spec、installer.iss） |
 
-## 3. 数据模型（SQLite，schema v4）
+## 3. 数据模型（SQLite，schema v5）
 
 - `activities`：活动库（payload_json 全量 + 升格列）；`participations(uid,dynamic_id)`：用户状态
-- `participation_actions`：动作台账（actions_json 含 `extra.created_dynamic_id`，清理 ownership 依据）
+- `participation_actions` 保存每账号最近 500 条动作日志，含失败或中断前已确认的动作。
+- `cleanup_ownership` 以账号、归属种类与目标 ID 为联合主键，独立于日志裁剪。v4 升级只回填尚存的转发记录，不推断旧关注归属。确认删除或取关后撤销对应依据。
 - `jobs`：任务（state/error_kind/message/result_json…）；`account_uid` 为服务端绑定的实际账号，历史任务和 login 可为 NULL
 - `account_profile_cache(uid 主键)`：账号资料缓存（v3 迁移，不再串号）
 - `source_checkpoints(source_id)`：数据源 checkpoint（cv_id 存 fingerprint）
 - `watch_users` / `message_watch` / `draw_reminder_snapshots` / `watch_sync_snapshots` 等
-- `SchemaMeta(id=1, version=4)`：版本门禁（未来版本 hard fail）
+- `SchemaMeta(id=1, version=5)` 控制版本门禁，禁止向更高版本的库写入。
 
 迁移约定：`init_db` 顺序 = 读 schema_meta → 版本高于代码 **在任何写操作前 hard fail**（绝不降级回写）→ 顺序迁移 → `create_all`。schema_meta 行缺失且存在业务表 → 拒绝启动（fail-closed）。
 
@@ -73,26 +74,23 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   新增读路径不得再以共享 `activity_status` 短路，否则会跨账号污染。
 
 ### 4.2 参与链路
-- `run_action("participate", {dynamic_id})`：**无预演模式**，调用即真实执行并写入参与记录。
-  参与是幂等探测过的低风险动作，预演只能复述固定的五个步骤，提供不了决策信息，
-  却要求 `dry_run` 在 HTTP → action → domain 四层正确透传——该契约历史上被中层写死过一次，
-  行为与声明完全相反。预演仅保留给 `clear_follows` 这类真·破坏性操作。
-- 动作顺序：like → follow → favorite → repost → comment（各动作独立，失败继续，actions 精确记录）；follow 失败后不建/移关注分区。
-- 结果持久化：`record_participation_outcome_unlocked` **单事务**写 participation_actions + participations + activities。
+- 单条参与和三连会真实执行。HTTP 和 `run_action` 收到 `dry_run` 或 `dryRun` 一律拒绝，清理保留预演。
+- 按 like、follow、favorite、repost、comment 的顺序记录动作。状态不明时跳过对应写入并记录 `state_unknown`。评论最多读取三页，未到末页且未找到匹配时保留未知。
+- 非幂等 POST 只在平台明确拒绝的限流业务码（-352、-509）下执行单请求退避。网络异常、跳转、HTTP 错误、损坏回包或无有效业务码时停止重发并提示核实。
+- `record_participation_outcome_unlocked` 在一个事务内保存动作、清理依据、账号参与结果及适用的活动更新。后续失败或取消也保留已取得的动作证据。
 - 三连：`fail_fast_event`（内部失败）与 `cancel_event`（用户取消）分离；失败终态 `error`（`error_kind=business_partial`），`partial_failure` 结果携带已完成活动摘要 + 已开始动作（partial:true）。
-- `ActionResult.extra`：repost 成功记录 `created_dynamic_id`（清理 exact ownership 的依据）。
+- `ActionResult.extra` 区分已创建的 `created_dynamic_id`、成功但缺 ID 的 `ownership_unknown`、已发出但回执不确定的 `outcome_unknown`。预约和五连共用关注逻辑，只有本次新建且移入分区成功才记录取关依据。
 
 ### 4.3 数据源与发现
 - DS-1~7：UP 合集/话题专栏（video/cv/opus_post）；DS-8 手动清单；DS-9 话题；DS-10 外部 API/JSON（URL 或 file://）。
 - 增量：内容 fingerprint（sha256/ETag/Last-Modified）存 `SourceCheckpointRow.cv_id`；内容未变 → `updated=False` 不触发流水线；空批次/清空配置推进指纹（旧 snapshot 不再残留）；DS-10 全部源失败显式抛错。
-- 安全：DS-10 URL hash 为 key（凭据不落库）；Web 新增 file:// 仅限 BINGGO_HOME（先 unquote 防 %2e%2e）；`mask_external_source` 只回显 origin。
+- DS-10 以 URL 摘要作键，配置列表和错误共用前 12 位编号。文件路径只解码一次，网页新增限制在 `BINGGO_HOME`。HTTP(S) 每跳检查全部解析地址并连接已核验的公网 IP，保留域名证书校验，禁止 HTTPS 降级，跨站不传旧认证及条件头。
 - 流水线：分类（LLM 兜底）→ enrich（每 worker 独立 client，池式取还）→ 落库；只处理新链接。
 
 ### 4.4 任务模型
 - **写者锁（`src/writer_lock.py`）**：`data/binggo.writer.lock`，跨平台非阻塞文件锁，
-  保证**同一时刻本机只有一个任务级写者**（JobRunner 任务 + 有副作用的 CLI）。
-  **不覆盖** Web GET 路径的维护性写入与配置类 mutation 端点——持锁不等于
-  "DB 此刻不会被改"，勿据此写 read-modify-write。`JobRunner.try_start` 与四个有副作用的 CLI
+  互斥 Job、常规 Web 写操作和有副作用的 CLI。全局 FastAPI 依赖在任务运行时拒绝写操作，允许取消任务和停止调度。
+  新建任务由 `JobRunner.try_start` 取锁，开启调度在后续投递时走任务锁。四个有副作用的 CLI
   （participate / maintain_local_activities / purge_all_dead_links / rollback_ds_containers）
   共用同一把锁。`JobRunner` 的单槽只是 Web 进程内互斥，管不到 CLI；跨进程正确性由本锁承担。
   无 `--force`，无阻塞等待；CLI 拿不到锁即退出码 2。与 `binggo_launcher` 的单实例锁
@@ -106,16 +104,16 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   未登记者默认按 `bound` 处理并要求 `account_uid`——新增 action 忘了登记会被拒绝启动，
   而不是静默放行。三种策略含义**不可混为一谈**：
   - `unbound`（仅 `login`）：不需要账号身份，它的目的就是取得身份。
-  - `bound`（refresh_* / check_prize / clear_follows）：创建时由服务端
+  - `bound`（refresh_* / clear_follows）：创建时由服务端
     `resolve_effective_uid()` 绑定 `account_uid`（不接受客户端 params 传入），
     worker 起步再核对一次，不一致则 fail-closed 为 `error_kind=identity`。
     **这是身份准入检查与审计标记，不是凭据冻结**——任务执行期间各自建客户端，
-    其安全性部分依赖「任务运行期间禁止 Web 切号」（`_reject_when_job_running`）。
+    其安全性部分依赖「任务运行期间禁止 Web 切号」（`_reject_mutation_while_job_running`）。
     若将来允许运行中切号，这些 action 要么升级为 `context`，要么在关键身份操作处重新验证。
   - `BilibiliClient(account_context=..., proxy=...)` **同时传两者会抛 ValueError**：
     context 的代理是执行身份的一部分，而显式 `proxy=` 表达的是调用方自己的意图；
     静默采纳任一方都会让另一方失效，属于调用点的错误，不由构造函数替调用方决定。
-  - `context`（`participate` / `participate_triple`）：在 `bound` 基础上再
+  - `context`（`participate` / `participate_triple` / `check_prize`）：在 `bound` 基础上再
     `capture_current_account_context(expected_uid=...)` 捕获不可变 Cookie/CSRF/UID/Proxy
     快照，整个任务用同一份凭据。捕获时会**重新**从 Cookie 解析 UID 并要求与绑定 UID 相等，
     因此不是"检查完就盲跑"的 TOCTOU。
@@ -125,16 +123,18 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   让读侧误认为是当前账号自己观测到的结果，绕过 4.1 的账号隔离。
   账号绑定 preflight 的 `observed_uid` 取绑定 UID，并断言 `client.login_uid` 与之一致。
 - `AutoScheduler`：时间槽触发（refresh_all 批次 + participate_triple）；`_is_hard_failure` 按 error_kind 判定（字符串兜底）；触发前校验 `validate_job_prerequisites`（未登录/LLM 未就绪 soft skip）。
+- 启停串行化。每轮使用独立停止信号，停止时等待旧调度循环退出，不取消已经交给 JobRunner 的任务。
 - **撞车不再停机**：`CollisionError` 由 fatal 改为**跳过本时间槽**（标记该 slot key 已处理，
   下个槽照常）。一次撞车让调度器死到人工重启属于"一次失败长期降级"；正确性归锁，韧性归调度器。
   调度器**从不** `cancel` 对方正在运行的任务。
-- refresh_all 三态：全失败 → `ok=False`；无更新+部分失败 → 消息明示 + `sources_failed`；**已知 gap**：有更新+部分失败时 result 仍缺 `sources_failed`（待完善）。
+- `refresh_all` 全部源检查失败时返回 `ok=False`。部分失败时无论有无更新，均在消息和 `sources_failed` 中说明。
 
 ### 4.5 安全边界
+- 启动器在打开浏览器前核对本机 `/api/runtime` 的服务标识、版本、主机、端口和数据目录。新启动的服务还必须匹配子进程 PID。拒绝跳转、错误响应和非预期服务。
 - `LocalControlPlaneGuard`：/api/* Host 校验（仅 127.0.0.1/localhost/[::1]，DNS rebinding 防护）+ mutation 方法 Origin 校验（非本机 403）。
 - 通知凭据：`SENSITIVE_FIELDS` 全渠道脱敏（含 bot_token/pass/push）；PUT 响应再次 sanitize；`notify.json` 走 `write_text_secret`。
-- `clear_follows`：默认 dry_run；只删 `created_dynamic_id` 精确匹配（旧记录按源 id 兼容）的转发；白名单同时保护删除与取关；`partition_name` 未显式时沿用参与配置自定义分区。
-- 中奖深检：至少一个渠道确认送达后才 mark DM read（`delivered`/`acknowledged`）；`judge_keywords([])` 显式禁用。
+- `clear_follows` 默认预演，只有显式布尔 `false` 才实际执行。新转发按创建 ID 匹配。历史源 ID 仅在升级证据合格且完整快照内同源唯一时兼容。取关要求同一账号和分区的新增证据，先读快照再写入。白名单同时保护两类动作。
+- 中奖深检读取通知配置，空列表禁用匹配，后命中的规则优先。区分未命中、部分未查完、全部读取失败与推送未获确认。至少一个渠道明确确认送达，并且命中私信会话的未读来信不超过 20 条且序号连续、与快照一致时，才能对该会话标记已读。无需标记与尝试失败分开报告。
 - 通知渠道：`_http_ok` 必须先要求 HTTP 2xx，再按 provider 业务码校验（fail-closed）；飞书官方签名（HMAC key=`timestamp\nsecret`，msg 空）。3xx 不得进入 `sent`。
 
 
@@ -201,7 +201,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 
 ## 5. 当前状态
 
-- 测试与构建验证记录（含历史数字）见 docs/14 §6；验收不设固定测试数量门槛（ACCEPTANCE T1）。
+- 测试与构建验证记录（含历史数字）见 docs/14 §6、§11；验收不设固定测试数量门槛（ACCEPTANCE T1）。
 - 历轮审查修复、LAS 迁移接线和前端产品化以当前工作区代码为准；远端推送需以本次发布证据确认。
 - 安装器覆盖安装与 8181 启动属于发布验收项，当前文档不以历史文字代替实际证据。
 - 审计底稿：`docs/14-全量逐函数与漏洞审计-2026-08-12.md`。
@@ -293,7 +293,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   `SOURCE_OUTPUTS` 派生，守卫 `test_snapshot_filename_registry.py`）。
   彻底的修法是让快照按 source_id 寻址、废掉文件名，需改 10 个数据源模块，**未做**。
 - **粉丝数线路无记忆**：`get_user_followers` 的 card → relation/stat 两线每次调用都从第一条开始，成功线路不跨调用保留。
-- **per-account 行为配置 / 通知身份上下文**：participate_enhance/notify 仍全局；多账号编排落地后需带账号身份。
+- **账号级行为配置**　参与增强与通知渠道仍共用配置。轮转深检已带执行账号 UID 和可用的昵称。
 - ~~**refresh_all 有更新+部分失败时 result 缺 sources_failed**~~（**已关闭**）：三态现在都返回
   该字段，消息也明示失败数。守卫：`test_refresh_all_progress.py` 三例覆盖全失败 /
   无更新+部分失败 / 有更新+部分失败。
@@ -350,8 +350,8 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 
 | # | 不变量 | 强制点 | 守卫测试 |
 |---|---|---|---|
-| 9 | 每个外部写动作必须能回答：是否执行、哪个 uid、产生什么 ID、是否可重试；结果未知不得伪装成功或失败 | `ActionResult.extra.created_dynamic_id` | `test_clear_follows.py` |
-| 10 | Binggo 创建的动态/关注必须有精确归属证据才可被清理 | `clear_follows._owned_repost_dynamic_ids` | `test_clear_follows.py` |
+| 9 | 外部写入缺少回执时不自动重发，区分未执行和已发出待核实 | `BilibiliClient._post`、`ActionResult.extra` | `test_write_outcome.py`、`test_participation_edges.py` |
+| 10 | 清理只能按账号和已核验的归属操作，日志裁剪不能改变归属 | `cleanup_ownership.record_ownership`、`clear_follows` | `test_clear_follows.py`、`test_participation_edges.py`、`test_clear_follows_partition.py` |
 | 11 | 完整成功、降级成功、业务部分失败、取消、内部失败、网络失败、结果未知必须结构化表达，**不得依赖中文 message 判定** | `JobStatus.error_kind` | `test_auto_scheduler.py` |
 | 12 | secret 不进 URL 异常、日志、SSE、诊断、前端 storage 或普通响应；Windows 写盘权限失败不得静默 | `log_redact` / `secrets_inventory` / `config_health` | `test_log_redact.py` |
 | 13 | 代码版本、更新 API、Release、installer、构建产物与测试指向同一 SSOT | `app_paths.__version__`、`update_check.GITHUB_REPO` | `test_update_check.py` |
