@@ -16,26 +16,33 @@ Write-Host "    version=$AppVersion"
 
 Write-Host "==> 安装打包依赖"
 python -m pip install --upgrade pip
+if ($LASTEXITCODE) { throw "升级 pip 失败" }
 python -m pip install -r requirements.txt
+if ($LASTEXITCODE) { throw "安装运行依赖失败" }
 python -m pip install "pyinstaller>=6.0.0" "pillow>=10.0.0"
+if ($LASTEXITCODE) { throw "安装打包依赖失败" }
 
 Write-Host "==> 构建前端"
 Push-Location (Join-Path $Root "web\frontend")
-if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-    throw "需要 Node.js/npm（建议 Node 20）才能从源码构建前端"
+try {
+    npm.cmd ci
+    if ($LASTEXITCODE) { throw "安装前端依赖失败" }
+    npm.cmd run build
+    if ($LASTEXITCODE) { throw "前端构建失败，停止打包" }
+} finally {
+    Pop-Location
 }
-npm ci
-npm run build
-Pop-Location
 if (-not (Test-Path (Join-Path $Root "web\static\dist\index.html"))) {
     throw "前端构建失败：缺少 web/static/dist/index.html"
 }
 
 Write-Host "==> 生成应用图标"
 python packaging/windows/generate_icon.py
+if ($LASTEXITCODE) { throw "生成图标失败" }
 
 Write-Host "==> PyInstaller 构建"
 python -m PyInstaller packaging/windows/binggo.spec --noconfirm --clean
+if ($LASTEXITCODE) { throw "PyInstaller 构建失败，停止打包" }
 
 $DistDir = Join-Path $Root "dist\Binggo"
 if (-not (Test-Path (Join-Path $DistDir "Binggo.exe"))) {
@@ -53,14 +60,15 @@ Binggo 便携版（Windows）
 1. 解压本 ZIP 到任意文件夹（路径尽量不要有中文）
 2. 双击 Binggo.exe
 3. 浏览器会自动打开 http://127.0.0.1:8181
-4. 按页面提示扫码登录、配置 LLM（转发抽奖需要）
+4. 按页面提示扫码登录。控制台参与前需配置并测试 LLM。
 
 数据默认保存在：%APPDATA%\Binggo
 若希望数据放在本文件夹，可创建 BinggoPortable.cmd，内容：
   set BINGGO_PORTABLE=1
   start "" "%~dp0Binggo.exe"
 
-本安装包未做商业代码签名；首次运行若被 SmartScreen 拦截，请选择「仍要运行」。
+升级前请退出旧程序，备份整个数据目录。升级后如需回退，请使用对应版本的备份。
+本便携包未做商业代码签名，请先核对下载来源和版本。
 再次双击 Binggo.exe 可重新打开控制台（若已在运行会直接打开浏览器）。
 "@
 Set-Content -Path (Join-Path $DistDir "使用说明.txt") -Value $ReadmePortable -Encoding UTF8

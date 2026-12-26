@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -402,7 +403,7 @@ def api_runtime() -> dict[str, Any]:
 
     report = run_config_health_checks()
     payload = report.to_dict()
-    payload["ok"] = True
+    payload.update(ok=True, service="binggo", pid=os.getpid())
     return payload
 
 
