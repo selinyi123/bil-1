@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 
 from sqlalchemy import text
-from sqlmodel import Session, SQLModel
+from sqlmodel import Session, SQLModel, select
 
 from src.db.engine import db_path, get_engine
-from src.db.models import SchemaMeta
+from src.db.models import CleanupOwnershipRow, ParticipationActionRow, SchemaMeta
 
 # 确保全部表注册到 metadata
 from src.db import models as _models  # noqa: F401
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _JOB_V2_COLUMNS: tuple[tuple[str, str], ...] = (
     ("label", "TEXT NOT NULL DEFAULT ''"),
@@ -70,10 +71,29 @@ def migrate_v3_to_v4(session: Session) -> None:
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_account_uid ON jobs(account_uid)"))
 
 
+def migrate_v4_to_v5(session: Session) -> None:
+    """仅在升级时接纳旧源 ID，历史关注缺少新增与分区证据，不反推归属。"""
+    from src.db.cleanup_ownership import record_ownership
+    from src.db.json_cols import loads_json
+
+    CleanupOwnershipRow.__table__.create(session.connection(), checkfirst=True)
+    if not _session_table_exists(session, "participation_actions"):
+        return
+    rows = session.exec(select(ParticipationActionRow)).all()
+    counts = Counter((row.uid, row.dynamic_id) for row in rows)
+    for row in rows:
+        actions = loads_json(row.actions_json)
+        if isinstance(actions, list):
+            # 同源多条历史记录无法唯一定位。精确 ID 清理后也不能重新启用源 ID。
+            legacy = row.status == "joined" and counts[row.uid, row.dynamic_id] == 1
+            record_ownership(session, row.uid, row.dynamic_id, actions, legacy=legacy)
+
+
 _MIGRATIONS: dict[int, Callable[[Session], None]] = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
     3: migrate_v3_to_v4,
+    4: migrate_v4_to_v5,
 }
 
 
@@ -138,7 +158,7 @@ def init_db() -> None:
             # 异常态：meta 表存在但无记录。若已有业务表则说明是元数据损坏的
             # 旧库——fail-closed 拒绝启动，绝不把旧库错误标记为最新版本；
             # 若确认无任何业务表（真全新库/半初始化）→ 正常补齐并建表。
-            for table in ("jobs", "activities"):
+            for table in ("jobs", "activities", "participation_actions", "cleanup_ownership"):
                 if _session_table_exists(session, table):
                     raise RuntimeError(
                         f"数据库 schema_meta 元数据缺失但存在业务表（{table}），"

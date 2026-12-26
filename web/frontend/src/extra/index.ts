@@ -350,7 +350,8 @@ function buildNotifyPanel(): HTMLDivElement {
       <label class="extra-form-check"><input type="checkbox" id="notify-enabled"> 启用通知推送</label>
       <div class="extra-form-field">
         <label for="notify-keywords">中奖关键词（每行一条，支持 | 分隔）</label>
-        <textarea id="notify-keywords" spellcheck="false" rows="4" placeholder="中奖|恭喜|获得|幸运|抽中|奖品|填写地址"></textarea>
+        <textarea id="notify-keywords" spellcheck="false" rows="4" aria-describedby="notify-keywords-hint" placeholder="留空并保存将停用关键词匹配"></textarea>
+        <p class="extra-form-hint" id="notify-keywords-hint">以 ~ 开头的规则用于排除消息，后匹配的规则优先。例如第一行填“中奖”，第二行填“~取消”。清空并保存后，手动和定时深检都将停止匹配。</p>
       </div>
       <hr class="extra-form-divider">
       <div class="extra-form-grid">${channelsHtml}</div>
@@ -659,7 +660,7 @@ function buildToolsPanel(): HTMLDivElement {
           <input type="text" id="cleanup-whitelist" inputmode="numeric" placeholder="123456,789012">
         </div>
       </div>
-      <p class="extra-form-hint">分区取关与动态删除互相独立：即使关闭“删除动态”，清理仍会取关该分区内非白名单用户。建议先预演，并在任务日志中核对数量。</p>
+      <p class="extra-form-hint">关闭动态删除后，仍会清理 Binggo 新增并移入该分区的关注。白名单同时保护转发和关注。手动关注及缺少归属记录的旧关注会保留。建议先预演并核对数量。</p>
       <div class="action-row">
         <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="check_prize" title="扫描 @/回复/私信；是否推送由上方勾选项决定">中奖深检</button>
         <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="clear_dry" title="预演清理，不真正删除或取关">清理（预演）</button>
@@ -733,10 +734,10 @@ function bindToolsPanel(tools: HTMLDivElement): void {
         const confirmed = await openAppConfirm({
           eyebrow: "清理 · 不可撤销",
           title: "确认执行真实清理？",
-          desc: `${deleteDynamic ? `将删除超过 ${maxDays} 天、且由 Binggo 台账确认归属的转发动态；` : "本次不删除动态；"}另外会批量取关关注分区「${partition}」中的非白名单用户。两个范围互相独立。`,
+          desc: `${deleteDynamic ? `将删除超过 ${maxDays} 天且归属已确认的转发动态。` : "本次不删除动态。"}同时会清理「${partition}」里的临时关注。`,
           bullets: [
             "原创动态和无法确认由 Binggo 创建的转发动态不会删除",
-            `分区「${partition}」内的非白名单用户会被批量取关，不按动态天数筛选`,
+            "只取关 Binggo 新增并移入该分区的用户，白名单除外。取关不受天数限制",
             whitelist ? `当前白名单：${whitelist}` : "当前未设置白名单",
             "建议先执行预演，并在任务日志核对预计删除与取关数量",
           ],

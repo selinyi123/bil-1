@@ -72,6 +72,18 @@ class ParticipationActionRow(SQLModel, table=True):
     context_snapshot_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
 
 
+class CleanupOwnershipRow(SQLModel, table=True):
+    """独立于滚动动作日志。target_id 为转发 ID、被关注 UID 或迁移来的旧源 ID。"""
+
+    __tablename__ = "cleanup_ownership"
+
+    uid: str = Field(primary_key=True)
+    kind: str = Field(primary_key=True)
+    target_id: str = Field(primary_key=True)
+    dynamic_id: str
+    tagid: Optional[int] = None
+
+
 class SourceCheckpointRow(SQLModel, table=True):
     __tablename__ = "source_checkpoints"
 

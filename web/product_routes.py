@@ -23,7 +23,6 @@ from src.source_settings import (
 )
 from web.account_service import get_account_profile
 from web.api_errors import AppError, ErrorCode, require_login
-from web.job_runner import runner
 from web.schemas.product_settings import (
     AccountProxyRequest,
     Ds10SourceRequest,
@@ -43,14 +42,6 @@ def _require_local_account() -> int:
     if not uid:
         raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到有效账号身份")
     return int(uid)
-
-
-def _reject_mutation_while_job_running() -> None:
-    if runner.is_running():
-        raise AppError(
-            ErrorCode.JOB_BUSY,
-            "有任务正在运行，请等待任务结束后再修改数据源或网络设置",
-        )
 
 
 def _mask_proxy_url(value: str | None) -> str | None:
@@ -124,7 +115,6 @@ def api_source_settings() -> dict:
 
 @router.put("/api/source-settings/ds8", tags=["data-sources"])
 def api_update_ds8(request: Ds8SettingsRequest) -> dict:
-    _reject_mutation_while_job_running()
     try:
         values = set_ds8_dynamic_ids(request.dynamic_ids)
     except (ValueError, OSError) as exc:
@@ -135,7 +125,6 @@ def api_update_ds8(request: Ds8SettingsRequest) -> dict:
 
 @router.put("/api/source-settings/ds9", tags=["data-sources"])
 def api_update_ds9(request: Ds9SettingsRequest) -> dict:
-    _reject_mutation_while_job_running()
     try:
         values = set_ds9_tags(request.tags)
     except (ValueError, OSError) as exc:
@@ -146,7 +135,6 @@ def api_update_ds9(request: Ds9SettingsRequest) -> dict:
 
 @router.post("/api/source-settings/ds10", tags=["data-sources"])
 def api_add_ds10(request: Ds10SourceRequest) -> dict:
-    _reject_mutation_while_job_running()
     try:
         entry = add_ds10_source(request.source)
     except (ValueError, OSError) as exc:
@@ -157,7 +145,6 @@ def api_add_ds10(request: Ds10SourceRequest) -> dict:
 
 @router.delete("/api/source-settings/ds10/{source_id}", tags=["data-sources"])
 def api_remove_ds10(source_id: str) -> dict:
-    _reject_mutation_while_job_running()
     try:
         removed = remove_ds10_source(source_id)
     except OSError as exc:
@@ -176,7 +163,6 @@ def api_get_account_proxy() -> dict:
 @router.put("/api/settings/proxy", tags=["settings"])
 def api_update_account_proxy(request: AccountProxyRequest) -> dict:
     uid = _require_local_account()
-    _reject_mutation_while_job_running()
     if not accounts_dir_has(uid):
         raise AppError(
             ErrorCode.VALIDATION_ERROR,

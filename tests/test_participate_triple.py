@@ -52,6 +52,43 @@ def test_participate_step_budget() -> None:
         assert participate_step_budget("", dynamic_id=_id(9)) == 2
 
 
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+def test_failed_job_retains_real_steps_and_unknown_writes(isolated_home, action):
+    from src.account_context import AccountContext
+    from src.job_store import get_job
+    from web.job_runner import JobRunner
+
+    did = _id(99)
+    steps = _interact_actions(comment_ok=False)
+    steps[3]["extra"] = {"created_dynamic_id": _id(888)}
+    steps[4].update(detail="写入结果未知，未自动重发", extra={"outcome_unknown": True})
+    payload = {"dynamic_id": did, "status": "failed", "lottery_type": "互动抽奖",
+               "message": steps[4]["detail"], "actions": steps}
+    runner = JobRunner()
+    ctx = AccountContext(uid=42, cookie="", csrf="")
+    with (
+        patch("web.job_runner.resolve_effective_uid", return_value=42),
+        patch("web.job_runner.capture_current_account_context", return_value=ctx),
+        patch("web.actions.pick_triple_participate_targets", return_value=[_row(did, can_participate=True)]),
+        patch("web.actions.ensure_activity_participatable"),
+        patch("web.actions.lookup_lottery_type", return_value="互动抽奖"),
+        patch("web.actions.resolve_participate_lottery_type", return_value="互动抽奖"),
+        patch("web.actions._execute_participate", return_value=payload),
+        patch("web.actions.BilibiliClient"),
+        patch("web.actions.mark_enriched_joined") as joined,
+    ):
+        job_id = runner.try_start(action, {"dynamic_id": did}, account_uid="42")
+        assert job_id
+        job = runner.wait_until_terminal(job_id, timeout_sec=5, initial_delay_sec=0, poll_interval_sec=0.05)
+    joined.assert_not_called()
+    assert job.state == "error" and get_job(job_id)["error_kind"] == "business_partial"
+    assert job.result["outcome_unknown"] and "结果未知" in job.message
+    summary = job.result if action == "participate" else job.result["completed"][0]
+    assert summary["status"] == "failed"
+    assert summary["actions"][3]["ok"] is True
+    assert summary["actions"][4]["extra"]["outcome_unknown"] is True
+
+
 def test_build_triple_progress_plan_mixed_types() -> None:
     targets = [
         _row(_id(1), can_participate=True, lottery_type="预约抽奖"),

@@ -3,7 +3,77 @@ from __future__ import annotations
 
 import json
 
+import httpx
+import pytest
+
 from src.notify import ALL_CHANNEL_NAMES, send_notify
+
+
+@pytest.mark.parametrize("status,body,expected", [
+    (200, {"ok": True}, True),
+    (302, {"ok": True}, False),
+    (200, "<html>登录</html>", False),
+    (204, "", False),
+    (200, [], False),
+    (200, {}, False),
+    (200, {"code": 0}, False),
+    (200, {"ok": False, "code": 0}, False),
+    (200, {"ok": "true"}, False),
+    (200, {"ok": True, "error_code": 403}, False),
+])
+def test_only_confirmed_telegram_delivery_can_consume_dm(monkeypatch, status, body, expected):
+    from src import draw_check, notify
+    from src.message_types import DmSession, normalize_dm_message
+
+    cfg = {"enabled": True, "channels": {"telegram": {"bot_token": "test", "chat_id": "1"}}}
+    monkeypatch.setattr(notify, "load_notify_config", lambda: cfg)
+    response = httpx.Response(status, text=body) if isinstance(body, str) else httpx.Response(status, json=body)
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: response)
+    monkeypatch.setattr(draw_check, "list_feed", lambda *a: ([], {}))
+    dm = DmSession(9, "测试", 1, 1, "", True, 0, {"last_msg_seqno": 5})
+    msg = normalize_dm_message({"msg_seqno": 5, "sender_uid": 9, "content": {"content": "中奖了"}})
+    monkeypatch.setattr(draw_check, "list_dm_sessions", lambda *a, **kw: [dm])
+    monkeypatch.setattr(draw_check, "fetch_dm_messages", lambda *a, **kw: [msg])
+    marked = []
+    monkeypatch.setattr(draw_check, "mark_dm_read", lambda c, uid, seqno: marked.append((uid, seqno)) or True)
+    result = draw_check.check_prize_draw(None, keywords=["中奖"])
+    assert result["total"] == 1
+    assert result["delivered"] is expected
+    assert marked == ([(9, 5)] if expected else [])
+
+
+@pytest.mark.parametrize("channel,config,body", [
+    ("sct", {"sendkey": "test"}, {"code": 0}),
+    ("serverchan", {"sckey": "test"}, {"errno": 0}),
+    ("coolpush", {"key": "test"}, {"code": 0}),
+    ("bark", {"push": "https://example.invalid"}, {"code": 200}),
+    ("pushdeer", {"pushkey": "test"}, {"code": 0}),
+    ("dingtalk", {"token": "test"}, {"errcode": 0}),
+    ("qywx_bot", {"key": "test"}, {"errcode": 0}),
+    ("qywx_app", {"corpid": "test", "agentid": "test", "secret": "test"}, {"errcode": 0}),
+    ("igot", {"key": "test"}, {"code": 0}),
+    ("pushplus", {"token": "test"}, {"code": 200}),
+    ("qmsg", {"key": "test"}, {"success": True}),
+    ("gotify", {"url": "https://example.invalid", "appkey": "test"}, {"id": 5, "appid": 9}),
+    ("feishu", {"webhook": "https://example.invalid"}, {"code": 0}),
+])
+def test_channel_requires_own_confirmation(monkeypatch, channel, config, body):
+    from src.notify import _CHANNEL_HANDLERS
+
+    def respond(url, **kwargs):
+        if url.endswith("/gettoken"):
+            return httpx.Response(200, json={"errcode": 0, "access_token": "test"})
+        return response
+
+    monkeypatch.setattr(httpx, "get", respond)
+    monkeypatch.setattr(httpx, "post", respond)
+    handler = _CHANNEL_HANDLERS[channel]
+    response = httpx.Response(200, json=body)
+    assert handler(config, "标题", "正文") == channel
+    for response in (httpx.Response(302, json=body), httpx.Response(200, text="<html>错误</html>"),
+                     httpx.Response(200, json={"ok": True}), httpx.Response(200, json={"code": False}),
+                     httpx.Response(200, json={"code": 0.9}), httpx.Response(200, json={"code": 0, "success": False})):
+        assert handler(config, "标题", "正文") is None
 
 
 def test_all_channels_skipped_without_credentials(isolated_home, monkeypatch) -> None:

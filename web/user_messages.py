@@ -198,8 +198,15 @@ def format_participation_log(payload: dict[str, Any]) -> str:
             continue
         action = str(item.get("action") or "")
         label = PARTICIPATE_ACTION_LABELS.get(action, action)
+        extra = item.get("extra") or {}
         mark = "✓" if item.get("ok") else "✗"
+        if extra.get("outcome_unknown"):
+            mark = "?"
+        elif extra.get("state_unknown"):
+            mark = "○"
         detail = str(item.get("detail") or "").strip()
+        if extra.get("ownership_unknown"):
+            detail += "（未取得转发 ID，自动清理将跳过）"
         if detail and _looks_like_internal_error(detail):
             detail = "未完成"
         lines.append(f"{mark} {label}{f' · {detail}' if detail else ''}")

@@ -48,6 +48,7 @@ class _ShrinkingPartitionClient:
     """
 
     PAGE = 50
+    login_uid = 42
 
     def __init__(self, members: list[int]) -> None:
         self.members = list(members)
@@ -72,11 +73,12 @@ class _ShrinkingPartitionClient:
         return False
 
 
-def test_partition_members_are_read_fully_before_unfollowing() -> None:
+def test_partition_members_are_read_fully_before_unfollowing(seed_cleanup_ownership) -> None:
     """>50 人分区必须全部取关，不能因分页集合收缩而跳过整批成员。"""
     from src.clear_follows import clear_follows
 
     members = list(range(1000, 1120))  # 120 人，跨 3 页
+    seed_cleanup_ownership(members=members, tagid=42)
     client = _ShrinkingPartitionClient(members)
 
     result = clear_follows(
@@ -92,10 +94,11 @@ def test_partition_members_are_read_fully_before_unfollowing() -> None:
     assert client.page_requests == [1, 2, 3]
 
 
-def test_partition_whitelist_survives_full_read() -> None:
+def test_partition_whitelist_survives_full_read(seed_cleanup_ownership) -> None:
     from src.clear_follows import clear_follows
 
     client = _ShrinkingPartitionClient(list(range(1000, 1060)))  # 60 人，跨 2 页
+    seed_cleanup_ownership(members=client.members, tagid=42)
     result = clear_follows(
         client,  # type: ignore[arg-type]
         delete_dynamic=False,
@@ -107,7 +110,7 @@ def test_partition_whitelist_survives_full_read() -> None:
     assert sorted(client.members) == [1000, 1059]
 
 
-def test_partition_dry_run_matches_real_run_count() -> None:
+def test_partition_dry_run_matches_real_run_count(seed_cleanup_ownership) -> None:
     """预演与真实执行必须给出同一个数字。
 
     旧实现里 dry_run 不删除、集合不收缩，因此预演能扫全量而真实执行会跳页——
@@ -116,6 +119,7 @@ def test_partition_dry_run_matches_real_run_count() -> None:
     from src.clear_follows import clear_follows
 
     members = list(range(2000, 2135))  # 135 人，跨 3 页
+    seed_cleanup_ownership(members=members, tagid=42)
 
     preview = clear_follows(
         _ShrinkingPartitionClient(members),  # type: ignore[arg-type]

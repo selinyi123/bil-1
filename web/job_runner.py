@@ -793,7 +793,9 @@ class JobRunner:
                     message=message,
                     log=log,
                     result=result,
-                    error_kind=None if state == "success" else "business",
+                    error_kind=None if action_ok else (
+                        "business_partial" if result and result.get("partial_failure") else "business"
+                    ),
                     started_mono=started_mono,
                 )
             except LoginCancelledError:
@@ -832,6 +834,7 @@ class JobRunner:
                         "partial_failure": True,
                         "failed_dynamic_id": exc.failed_dynamic_id,
                         "completed": exc.completed,
+                        "outcome_unknown": any(item.get("outcome_unknown") for item in exc.completed),
                     }
                 # error_kind 区分业务部分失败与内部程序异常（避免污染内部错误统计）
                 if isinstance(exc, (JobIdentityMismatch, AccountContextUnavailable)):

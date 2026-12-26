@@ -19,13 +19,13 @@ from src.job_store import (
 )
 
 
-def test_schema_version_is_v4(isolated_home: Path) -> None:
+def test_schema_version_is_v5(isolated_home: Path) -> None:
     _ = isolated_home
-    assert SCHEMA_VERSION == 4
+    assert SCHEMA_VERSION == 5
     with session_scope() as session:
         meta = session.get(SchemaMeta, 1)
         assert meta is not None
-        assert int(meta.version) == 4
+        assert int(meta.version) == SCHEMA_VERSION
 
 
 def test_insert_progress_finish_roundtrip(isolated_home: Path) -> None:

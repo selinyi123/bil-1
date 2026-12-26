@@ -27,6 +27,10 @@ DEFAULT_HEADERS = {
 _RATE_LIMIT_CODES = frozenset({-352, -509})
 
 
+class WriteOutcomeUnknown(RuntimeError):
+    """请求可能已生效，不能把响应丢失当成可安全重发。"""
+
+
 class _ApiError(RuntimeError):
     """B 站 API 业务错误（code 非 0 且非限流）：不参与 retry，直接抛出。
 
@@ -46,8 +50,8 @@ WBI_FILTER_RE = re.compile(r"[!'()*]")
 
 def api_code(payload: dict) -> int:
     """解析 B 站 API 响应 code；code=0 表示成功（勿用 ``code or -1``，0 会被误判）。"""
-    code = payload.get("code")
-    if code is None:
+    code = payload.get("code") if isinstance(payload, dict) else None
+    if type(code) not in (int, str):
         return -1
     try:
         return int(code)
@@ -203,6 +207,7 @@ class BilibiliClient:
                 data=data,
                 json=json,
                 headers=headers,
+                follow_redirects=False,
             )
 
     def close(self) -> None:
@@ -332,42 +337,7 @@ class BilibiliClient:
         retries: int = 3,
         raise_on_code: bool = True,
     ) -> dict:
-        headers = {"Referer": referer} if referer else None
-        last_error: Exception | None = None
-        for attempt in range(retries + 1):
-            try:
-                resp = self._http_post(url, data=data, headers=headers)
-                resp.raise_for_status()
-                payload = resp.json()
-                code = payload.get("code")
-                if code in (0, None):
-                    return payload
-                if not raise_on_code and code not in _RATE_LIMIT_CODES:
-                    return payload
-                if code in _RATE_LIMIT_CODES and attempt < retries:
-                    time.sleep(1.2 * (attempt + 1))
-                    last_error = RuntimeError(f"API error {code}: {payload.get('message')}")
-                    continue
-                if raise_on_code:
-                    message = payload.get("message") or payload.get("msg") or ""
-                    raise RuntimeError(f"API error {code}: {message}")
-                return payload
-            except (httpx.HTTPStatusError, httpx.RequestError, json.JSONDecodeError) as exc:
-                last_error = exc if isinstance(exc, Exception) else RuntimeError(str(exc))
-                if attempt < retries and (
-                    isinstance(exc, (httpx.RequestError, json.JSONDecodeError))
-                    or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (408, 412, 429, 500, 502, 503, 504))
-                ):
-                    time.sleep(2.0 * (attempt + 1))
-                    continue
-                if isinstance(exc, httpx.RequestError):
-                    raise RuntimeError(f"网络请求失败: {exc}") from exc
-                if isinstance(exc, json.JSONDecodeError):
-                    raise RuntimeError("响应不是有效 JSON") from exc
-                raise
-        if last_error:
-            raise last_error
-        raise RuntimeError("请求失败")
+        return self._post(url, data=data, referer=referer, retries=retries, raise_on_code=raise_on_code)
 
     def post_json(
         self,
@@ -379,44 +349,35 @@ class BilibiliClient:
         retries: int = 3,
         raise_on_code: bool = True,
     ) -> dict:
-        headers = {"Referer": referer, "Content-Type": "application/json"} if referer else {
-            "Content-Type": "application/json"
-        }
-        last_error: Exception | None = None
+        return self._post(
+            url, json=payload, params=params, referer=referer, retries=retries, raise_on_code=raise_on_code
+        )
+
+    def _post(
+        self, url: str, *, referer: str | None, retries: int, raise_on_code: bool,
+        data: dict | None = None, json: dict | None = None, params: dict | None = None,
+    ) -> dict:
+        # retries 只用于平台明确拒绝的限流业务码，HTTP 失败或回包异常都不能证明写入未发生。
+        headers = {"Referer": referer} if referer else None
         for attempt in range(retries + 1):
             try:
-                resp = self._http_post(url, params=params or {}, json=payload, headers=headers)
+                resp = self._http_post(url, params=params, data=data, json=json, headers=headers)
                 resp.raise_for_status()
-                data = resp.json()
-                code = data.get("code")
-                if code in (0, None):
-                    return data
-                if not raise_on_code and code not in _RATE_LIMIT_CODES:
-                    return data
-                if code in _RATE_LIMIT_CODES and attempt < retries:
-                    time.sleep(1.2 * (attempt + 1))
-                    last_error = RuntimeError(f"API error {code}: {data.get('message')}")
-                    continue
-                if raise_on_code:
-                    message = data.get("message") or data.get("msg") or ""
-                    raise RuntimeError(f"API error {code}: {message}")
-                return data
-            except (httpx.HTTPStatusError, httpx.RequestError, json.JSONDecodeError) as exc:
-                last_error = exc if isinstance(exc, Exception) else RuntimeError(str(exc))
-                if attempt < retries and (
-                    isinstance(exc, (httpx.RequestError, json.JSONDecodeError))
-                    or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (408, 412, 429, 500, 502, 503, 504))
-                ):
-                    time.sleep(2.0 * (attempt + 1))
-                    continue
-                if isinstance(exc, httpx.RequestError):
-                    raise RuntimeError(f"网络请求失败: {exc}") from exc
-                if isinstance(exc, json.JSONDecodeError):
-                    raise RuntimeError("响应不是有效 JSON") from exc
-                raise
-        if last_error:
-            raise last_error
-        raise RuntimeError("请求失败")
+                result = resp.json()
+            except (httpx.HTTPError, ValueError):
+                raise WriteOutcomeUnknown("写入结果未知，未自动重发，请在平台核实") from None
+            raw = result.get("code") if isinstance(result, dict) else None
+            if type(raw) is not int and not (isinstance(raw, str) and re.fullmatch(r"-?[0-9]{1,10}", raw)):
+                raise WriteOutcomeUnknown("响应缺少有效业务码，写入结果未知，请在平台核实")
+            code = int(raw)
+            if code in _RATE_LIMIT_CODES and attempt < retries:
+                time.sleep(1.2 * (attempt + 1))
+                continue
+            if code and raise_on_code:
+                message = result.get("message") or result.get("msg") or ""
+                raise RuntimeError(f"API error {code}: {message}")
+            return result
+        raise ValueError("retries 不能为负数")
 
     def get_text(self, url: str, *, referer: str | None = None, retries: int = 3) -> str:
         headers = {"Referer": referer} if referer else None
@@ -646,17 +607,19 @@ class BilibiliClient:
     # 关注分区管理（源自 LAS partition 机制）
     # ------------------------------------------------------------------
 
-    def get_relation_tags(self) -> list[dict]:
+    def get_relation_tags(self) -> list[dict] | None:
         """获取全部关注分区列表（[{tagid, name, count}]）。"""
         try:
             data = self.request_json(
                 "https://api.bilibili.com/x/relation/tags",
                 referer="https://space.bilibili.com/",
             )
-        except RuntimeError:
-            return []
+        except (RuntimeError, httpx.HTTPError):
+            return None
+        if api_code(data) != 0:
+            return None
         tags = data.get("data")
-        return tags if isinstance(tags, list) else []
+        return tags if isinstance(tags, list) else None
 
     def create_relation_tag(self, name: str) -> int | None:
         """创建关注分区，返回 tagid；失败返回 None。"""
@@ -672,7 +635,9 @@ class BilibiliClient:
             )
         except RuntimeError:
             return None
-        data = payload.get("data") or {}
+        if api_code(payload) != 0 or not isinstance(payload.get("data"), dict):
+            return None
+        data = payload["data"]
         try:
             return int(data.get("tagid"))
         except (TypeError, ValueError):
@@ -694,7 +659,7 @@ class BilibiliClient:
             return False
         return api_code(payload) == 0
 
-    def get_partition_uids(self, tagid: int, *, pn: int = 1, ps: int = 50) -> list[int]:
+    def get_partition_uids(self, tagid: int, *, pn: int = 1, ps: int = 50) -> list[int] | None:
         """分页读取分区内用户 uid 列表。"""
         try:
             data = self.request_json(
@@ -702,18 +667,20 @@ class BilibiliClient:
                 params={"tagid": tagid, "pn": pn, "ps": ps},
                 referer="https://space.bilibili.com/",
             )
-        except RuntimeError:
-            return []
-        data = data.get("data") or {}
-        items = data.get("items") if isinstance(data, dict) else []
+        except (RuntimeError, httpx.HTTPError):
+            return None
+        if api_code(data) != 0:
+            return None
+        data = data.get("data")
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return None
         uids: list[int] = []
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict):
-                continue
-            try:
-                uids.append(int(item.get("mid")))
-            except (TypeError, ValueError):
-                continue
+        for item in items:
+            mid = str(item.get("mid")) if isinstance(item, dict) else ""
+            if not mid.isdecimal() or int(mid) <= 0:
+                return None
+            uids.append(int(mid))
         return uids
 
     # ------------------------------------------------------------------
@@ -733,9 +700,9 @@ class BilibiliClient:
                 referer="https://space.bilibili.com/",
                 retries=2,
             )
-        except RuntimeError:
+        except (RuntimeError, httpx.HTTPError):
             return None
-        return data.get("data") if isinstance(data, dict) else None
+        return data.get("data") if api_code(data) == 0 and isinstance(data.get("data"), dict) else None
 
     def delete_dynamic(self, dynamic_id: str) -> bool:
         """删除自己的动态。返回是否成功。"""
@@ -749,6 +716,8 @@ class BilibiliClient:
                 referer="https://space.bilibili.com/",
                 raise_on_code=False,
             )
+        except WriteOutcomeUnknown:
+            raise
         except RuntimeError:
             return False
         return api_code(payload) == 0
@@ -765,6 +734,8 @@ class BilibiliClient:
                 referer="https://space.bilibili.com/",
                 raise_on_code=False,
             )
+        except WriteOutcomeUnknown:
+            raise
         except RuntimeError:
             return False
         return api_code(payload) == 0

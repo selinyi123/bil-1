@@ -65,11 +65,6 @@ def _space_item(
     }
 
 
-def _owned(*ids: str) -> frozenset[str]:
-    """模拟 Binggo 归属台账（源动态 id 集合）。"""
-    return frozenset(ids)
-
-
 def test_item_extractors() -> None:
     assert _item_dynamic_id(_space_item("123", 1000)) == "123"
     assert _item_pub_ts(_space_item("123", 1000)) == 1000
@@ -92,12 +87,14 @@ def test_item_source_extractors() -> None:
     assert _item_source_dynamic_id({"id_str": "X"}) == ""
 
 
-def test_clear_follows_skips_original_dynamics(monkeypatch) -> None:
+def test_clear_follows_skips_original_dynamics(seed_cleanup_ownership) -> None:
     """原创动态（desc.type != 1）即使超期也绝不删除。"""
     now = int(time.time())
-    monkeypatch.setattr("src.clear_follows._owned_repost_dynamic_ids", lambda: (_owned(), _owned('REPOST')))
+    seed_cleanup_ownership('REPOST')
 
     class FakeClient:
+        login_uid = 42
+
         def get_my_space_feed(self, offset=""):
             return {
                 "items": [
@@ -123,12 +120,14 @@ def test_clear_follows_skips_original_dynamics(monkeypatch) -> None:
     assert result["skipped"] == 2
 
 
-def test_clear_follows_ownership_uses_source_id_not_forward_id(monkeypatch) -> None:
+def test_clear_follows_ownership_uses_source_id_not_forward_id(seed_cleanup_ownership) -> None:
     """归属校验必须用源动态 id（desc.rid）匹配台账：转发 id 在台账但源 id 不在 → 不删。"""
     now = int(time.time())
-    monkeypatch.setattr("src.clear_follows._owned_repost_dynamic_ids", lambda: (_owned(), _owned('SRC-A')))
+    seed_cleanup_ownership('SRC-A')
 
     class FakeClient:
+        login_uid = 42
+
         def get_my_space_feed(self, offset=""):
             return {
                 "items": [
@@ -154,12 +153,13 @@ def test_clear_follows_ownership_uses_source_id_not_forward_id(monkeypatch) -> N
     assert result["skipped_unowned"] == 1
 
 
-def test_clear_follows_never_deletes_unowned_reposts(monkeypatch) -> None:
+def test_clear_follows_never_deletes_unowned_reposts(seed_cleanup_ownership) -> None:
     """核心不变量：非 Binggo 创建的转发（含用户手动转发）绝不删除。"""
     now = int(time.time())
-    monkeypatch.setattr("src.clear_follows._owned_repost_dynamic_ids", lambda: (_owned(), _owned()))
 
     class FakeClient:
+        login_uid = 42
+
         def get_my_space_feed(self, offset=""):
             return {"items": [_space_item("FWD-MANUAL", now - 400 * 86400, rid="MANUAL")], "has_more": False}
 
@@ -174,12 +174,14 @@ def test_clear_follows_never_deletes_unowned_reposts(monkeypatch) -> None:
     assert result["skipped_unowned"] == 1
 
 
-def test_clear_follows_whitelist_protects_deletion(monkeypatch) -> None:
+def test_clear_follows_whitelist_protects_deletion(seed_cleanup_ownership) -> None:
     """白名单作者的超期转发同样不删除（白名单同时保护删除与取关，按源作者匹配）。"""
     now = int(time.time())
-    monkeypatch.setattr("src.clear_follows._owned_repost_dynamic_ids", lambda: (_owned(), _owned('WL')))
+    seed_cleanup_ownership('WL')
 
     class FakeClient:
+        login_uid = 42
+
         def get_my_space_feed(self, offset=""):
             return {
                 "items": [_space_item("FWD-WL", now - 400 * 86400, rid="WL", author_mid=888)],
@@ -197,12 +199,14 @@ def test_clear_follows_whitelist_protects_deletion(monkeypatch) -> None:
     assert result["skipped_whitelist"] == 1
 
 
-def test_clear_follows_max_days_floor(monkeypatch) -> None:
+def test_clear_follows_max_days_floor(seed_cleanup_ownership) -> None:
     """max_days<=0 时回落到 1 天，绝不触发全量删除。"""
     now = int(time.time())
-    monkeypatch.setattr("src.clear_follows._owned_repost_dynamic_ids", lambda: (_owned(), _owned('OLD')))
+    seed_cleanup_ownership('OLD')
 
     class FakeClient:
+        login_uid = 42
+
         def get_my_space_feed(self, offset=""):
             return {"items": [_space_item("FWD-OLD", now - 2 * 86400, rid="OLD")], "has_more": False}
 
@@ -215,27 +219,29 @@ def test_clear_follows_max_days_floor(monkeypatch) -> None:
     result = clear_follows(FakeClient(), max_days=0, dry_run=False)
     # 2 天 > 1 天下限 → 仍删；重点是不抛错且不会因 0/负数放大范围
     assert result["deleted"] == 1
+    seed_cleanup_ownership("OLD")
     result = clear_follows(FakeClient(), max_days=-5, dry_run=False)
     assert result["deleted"] == 1
     # 非法字符串回落默认 30 天 → 2 天的动态不删
+    seed_cleanup_ownership("OLD")
     result = clear_follows(FakeClient(), max_days="abc", dry_run=False)
     assert result["deleted"] == 0
 
 
-def test_clear_follows_deletes_expired_and_unfollows(monkeypatch) -> None:
+def test_clear_follows_deletes_expired_and_unfollows(seed_cleanup_ownership) -> None:
     now = int(time.time())
-    monkeypatch.setattr(
-        "src.clear_follows._owned_repost_dynamic_ids", lambda: (_owned(), _owned('OLD1', 'OLD2'))
-    )
+    seed_cleanup_ownership("OLD1", "OLD2", members=[101, 102, 103])
 
     class FakeClient:
+        login_uid = 42
+
         def get_my_space_feed(self, offset=""):
             if offset == "":
                 return {
                     "items": [
-                        _space_item("FWD-OLD1", now - 31 * 86400, rid="OLD1"),  # 超期 → 删
+                        _space_item("FWD-OLD1", now - 31 * 86400, rid="OLD1", author_mid=88),  # 超期 → 删
                         _space_item("FWD-NEW1", now - 1 * 86400, rid="NEW1"),   # 未超期 → 留
-                        _space_item("FWD-OLD2", now - 40 * 86400, rid="OLD2"),  # 超期 → 删
+                        _space_item("FWD-OLD2", now - 40 * 86400, rid="OLD2", author_mid=89),  # 超期 → 删
                     ],
                     "has_more": False,
                 }
@@ -273,11 +279,13 @@ def test_clear_follows_deletes_expired_and_unfollows(monkeypatch) -> None:
     assert result["scanned"] == 3
 
 
-def test_clear_follows_dry_run_does_not_call_api(monkeypatch) -> None:
+def test_clear_follows_dry_run_does_not_call_api(seed_cleanup_ownership) -> None:
     now = int(time.time())
-    monkeypatch.setattr("src.clear_follows._owned_repost_dynamic_ids", lambda: (_owned(), _owned('OLD')))
+    seed_cleanup_ownership("OLD", members=[101])
 
     class FakeClient:
+        login_uid = 42
+
         def get_my_space_feed(self, offset=""):
             return {"items": [_space_item("FWD-OLD", now - 31 * 86400, rid="OLD")], "has_more": False}
 
@@ -301,7 +309,6 @@ def test_clear_follows_dry_run_does_not_call_api(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 # 关注分区
 # ---------------------------------------------------------------------------
-
 def test_ensure_participate_partition_finds_existing(monkeypatch) -> None:
     from src.lottery_actions import _ensure_participate_partition
 
@@ -328,17 +335,18 @@ def test_ensure_participate_partition_creates_missing(monkeypatch) -> None:
     assert _ensure_participate_partition(FakeClient(), "抽奖临时关注") == 42
 
 
-def test_owned_repost_excludes_already_reposted(isolated_home, monkeypatch) -> None:
+def test_owned_repost_excludes_already_reposted(isolated_home) -> None:
     """ownership 台账排除"已转发，跳过"：用户手动转发过的活动不得被 cleanup 删除。
 
     只有 repost detail 不含"已转发"（Binggo 真实创建了转发）才纳入可删除集合。
     """
     from src.clear_follows import _owned_repost_dynamic_ids
-    from src.db.models import ParticipationActionRow
+    from src.db.models import ParticipationActionRow, SchemaMeta
+    from src.db.schema import init_db
     from src.db.session import session_scope
 
-    monkeypatch.setattr("src.db.uids.participation_uid", lambda: "u1")
     with session_scope() as session:
+        session.get(SchemaMeta, 1).version = 4
         session.add(
             ParticipationActionRow(
                 uid="u1",
@@ -365,27 +373,27 @@ def test_owned_repost_excludes_already_reposted(isolated_home, monkeypatch) -> N
                 context_snapshot_json="{}",
             )
         )
-        session.commit()
-
-    exact, legacy = _owned_repost_dynamic_ids()
+    init_db()
+    exact, legacy = _owned_repost_dynamic_ids("u1")
     # 旧记录（无 extra.created_dynamic_id）：走 legacy 源 id 匹配
     assert "SRC-NEW" in legacy        # 真实创建（detail 非"已转发"）→ 可删
     assert "SRC-MANUAL" not in legacy  # 已转发跳过 → 用户手动转发，不可删
     assert not exact
 
 
-def test_owned_repost_exact_created_id_matches_feed_id(isolated_home, monkeypatch) -> None:
+def test_owned_repost_exact_created_id_matches_feed_id(isolated_home) -> None:
     """exact ownership：repost API 返回的 created_dynamic_id 精确匹配 feed 转发自身 id。
 
     只有记录在 extra.created_dynamic_id 中的转发才可删；同源的其他转发（如
     用户手动转发的另一条）不删。
     """
     from src.clear_follows import _owned_repost_dynamic_ids
-    from src.db.models import ParticipationActionRow
+    from src.db.models import ParticipationActionRow, SchemaMeta
+    from src.db.schema import init_db
     from src.db.session import session_scope
 
-    monkeypatch.setattr("src.db.uids.participation_uid", lambda: "u1")
     with session_scope() as session:
+        session.get(SchemaMeta, 1).version = 4
         session.add(
             ParticipationActionRow(
                 uid="u1",
@@ -402,8 +410,7 @@ def test_owned_repost_exact_created_id_matches_feed_id(isolated_home, monkeypatc
                 context_snapshot_json="{}",
             )
         )
-        session.commit()
-
-    exact, legacy = _owned_repost_dynamic_ids()
+    init_db()
+    exact, legacy = _owned_repost_dynamic_ids("u1")
     assert exact == frozenset({"CREATED-1"})
     assert not legacy  # 有 exact 记录时不再走 legacy 源 id 匹配

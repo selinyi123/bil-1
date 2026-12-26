@@ -6,7 +6,7 @@ import pytest
 from sqlmodel import select
 
 from src.activity_store import replace_all_activities
-from src.db.models import ActivityRow, ParticipationActionRow, ParticipationRow
+from src.db.models import ActivityRow, CleanupOwnershipRow, ParticipationActionRow, ParticipationRow
 from src.db.session import session_scope
 from src.db.uids import participation_uid
 from src.lottery_actions import ActionResult
@@ -216,9 +216,11 @@ def test_record_participation_outcome_rolls_back_when_activity_write_fails(
         raise RuntimeError("模拟 activities 更新失败")
 
     monkeypatch.setattr("src.participation.activity_dict_to_row", _boom)
+    record = _record("1000000000000000003")
+    record.actions.append({"action": "repost", "ok": True, "extra": {"created_dynamic_id": "2000000000000000003"}})
     with pytest.raises(RuntimeError, match="模拟 activities 更新失败"):
         record_participation_outcome_unlocked(
-            _record("1000000000000000003"),
+            record,
             mark_joined=True,
         )
 
@@ -227,6 +229,7 @@ def test_record_participation_outcome_rolls_back_when_activity_write_fails(
             select(ParticipationActionRow).where(ParticipationActionRow.uid == uid)
         ).all()
         assert action_rows == []
+        assert session.exec(select(CleanupOwnershipRow)).all() == []
         part_rows = session.exec(
             select(ParticipationRow).where(ParticipationRow.uid == uid)
         ).all()

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.bilibili_client import BilibiliClient
+from src.bilibili_client import BilibiliClient, api_code
 from src.message_types import (
     DmSession,
     MessageEntry,
@@ -25,15 +25,10 @@ MSGFEED_BASE_URL = "https://api.bilibili.com/x/msgfeed"
 _WEB_PARAMS = {"build": 0, "mobi_app": "web"}
 
 
-def _api_code(payload: dict[str, Any]) -> int:
-    code = payload.get("code")
-    if code is None:
-        return -1
-    return int(code)
-
-
 def _require_ok(payload: dict[str, Any], *, action: str) -> dict[str, Any]:
-    code = _api_code(payload)
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{action}失败，响应格式异常")
+    code = api_code(payload)
     if code == -101:
         raise RuntimeError("Cookie 已过期，请重新扫码登录")
     if code != 0:
@@ -43,6 +38,15 @@ def _require_ok(payload: dict[str, Any], *, action: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise RuntimeError(f"{action}失败: 响应缺少 data")
     return data
+
+
+def _items(data: dict, key: str) -> list[dict]:
+    items = data.get(key)
+    if key in data and items is None:
+        return []
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise RuntimeError("消息列表格式异常")
+    return items
 
 
 def get_unread_summary(client: BilibiliClient, *, retries: int = 1) -> dict[str, int]:
@@ -55,7 +59,7 @@ def get_unread_summary(client: BilibiliClient, *, retries: int = 1) -> dict[str,
         referer=MESSAGE_REFERER,
         retries=retries,
     )
-    if _api_code(dm_payload) == 0:
+    if api_code(dm_payload) == 0:
         dm_data = dm_payload.get("data") or {}
         summary[MessageType.DM.value] = int(dm_data.get("follow_unread") or 0) + int(
             dm_data.get("unfollow_unread") or 0
@@ -67,7 +71,7 @@ def get_unread_summary(client: BilibiliClient, *, retries: int = 1) -> dict[str,
         referer=MESSAGE_REFERER,
         retries=retries,
     )
-    if _api_code(feed_payload) == 0:
+    if api_code(feed_payload) == 0:
         feed_data = feed_payload.get("data") or {}
         summary[MessageType.REPLY.value] = int(feed_data.get("reply") or 0)
         summary[MessageType.AT.value] = int(feed_data.get("at") or 0)
@@ -101,9 +105,7 @@ def list_dm_sessions(
         action="获取私信会话",
     )
     sessions: list[DmSession] = []
-    for item in data.get("session_list") or []:
-        if not isinstance(item, dict):
-            continue
+    for item in _items(data, "session_list"):
         system_msg_type = int(item.get("system_msg_type") or 0)
         if not include_system and system_msg_type in {1, 5, 7, 8, 9}:
             continue
@@ -150,12 +152,7 @@ def fetch_dm_messages(
         client.request_json(FETCH_SESSION_MSGS_URL, params=params, referer=MESSAGE_REFERER),
         action="获取私信记录",
     )
-    entries: list[MessageEntry] = []
-    for item in data.get("messages") or []:
-        if not isinstance(item, dict):
-            continue
-        entries.append(normalize_dm_message(item, talker_id=talker_id))
-    return entries
+    return [normalize_dm_message(item, talker_id=talker_id) for item in _items(data, "messages")]
 
 
 def list_feed(
@@ -188,7 +185,7 @@ def list_feed(
         ),
         action=f"获取{msg_type.label}",
     )
-    items = [normalize_feed_item(msg_type, item) for item in data.get("items") or [] if isinstance(item, dict)]
+    items = [normalize_feed_item(msg_type, item) for item in _items(data, "items")]
     cursor = data.get("cursor") or {}
     return items, cursor if isinstance(cursor, dict) else {}
 
@@ -212,7 +209,7 @@ def mark_dm_read(
     }
     try:
         payload = client.post_form(UPDATE_ACK_URL, params, referer=MESSAGE_REFERER, raise_on_code=False)
-        return _api_code(payload) == 0
+        return api_code(payload) == 0
     except RuntimeError:
         return False
 

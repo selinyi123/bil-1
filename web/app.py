@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Query
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +26,7 @@ from src.llm_settings import (
 )
 from src.sources.common import is_valid_dynamic_id, load_previous_output
 from src.state_store import get_watch_last_synced_at
+from src.writer_lock import writer_lock, WriterLockBusy
 from src.user_settings import (
     DEFAULT_PARTICIPATE_FALLBACK_TEXT,
     DEFAULT_PARTICIPATE_TEXT,
@@ -89,7 +91,27 @@ WEB_DIR = Path(__file__).resolve().parent
 STATIC_DIR = WEB_DIR / "static"
 DIST_DIR = STATIC_DIR / "dist"
 
+
+def _reject_mutation_while_job_running(request: Request) -> Iterator[None]:
+    """默认保护所有写入口。任务启动由 JobRunner 自己取得同一把锁。"""
+    path = request.url.path
+    if request.method in {"GET", "HEAD", "OPTIONS"} or path in {"/api/jobs/cancel", "/api/auto/stop"}:
+        yield
+        return
+    if runner.is_running():
+        raise AppError(ErrorCode.JOB_BUSY, "已有任务正在运行，请等任务结束后再操作")
+    if path in {"/api/jobs", "/api/auto/start"}:
+        yield
+        return
+    try:
+        with writer_lock(owner="web:mutation"):
+            yield
+    except WriterLockBusy as exc:
+        raise AppError(ErrorCode.JOB_BUSY, "已有写入操作正在进行，请稍后再试") from exc
+
+
 app = FastAPI(
+    dependencies=[Depends(_reject_mutation_while_job_running)],
     title="Binggo 本地控制台 API",
     version=__version__,
     description="Binggo 本机控制台 API。失败响应统一为 ErrorBody（error.code / error.message / detail）。",
@@ -236,17 +258,10 @@ def api_accounts() -> dict[str, Any]:
     }
 
 
-def _reject_when_job_running() -> None:
-    """切号/删号与运行中任务互斥：运行中拒绝操作，避免 csrf/uid 中途变化。"""
-    if runner.is_running():
-        raise AppError(ErrorCode.VALIDATION_ERROR, "有任务正在运行，请等待任务结束后再切换账号")
-
-
 @app.post("/api/accounts/switch", tags=["account"])
 def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
     from src.account_pool import set_active
 
-    _reject_when_job_running()
     if not set_active(request.uid):
         # set_active 返回 False 有两种原因：账号不存在，或 BILI_COOKIE env
         # 覆盖身份拒绝切换（见 account_pool.set_active）
@@ -265,7 +280,6 @@ def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
 def api_remove_account(uid: int) -> dict[str, Any]:
     from src.account_pool import remove_account
 
-    _reject_when_job_running()
     if not remove_account(uid):
         raise AppError(ErrorCode.NOT_FOUND, f"账号 {uid} 不存在")
     return {"ok": True}
@@ -556,21 +570,30 @@ def api_update_enhance_settings(request: dict[str, Any]) -> dict[str, Any]:
 @app.get("/api/settings/notify", tags=["settings"])
 def api_get_notify_settings() -> dict[str, Any]:
     from src.config_files import load_config_json, sanitize_config_secrets
+    from src.draw_check import DEFAULT_KEYWORDS
 
-    return {"ok": True, "config": sanitize_config_secrets(load_config_json("notify.json"))}
+    config = sanitize_config_secrets(load_config_json("notify.json"))
+    if config.get("keywords") is None:
+        config["keywords"] = DEFAULT_KEYWORDS
+    return {"ok": True, "config": config}
 
 
 @app.put("/api/settings/notify", tags=["settings"])
 def api_update_notify_settings(request: dict[str, Any]) -> dict[str, Any]:
-    from src.config_files import load_config_json, restore_config_secrets, sanitize_config_secrets, save_config_json
+    from src.config_files import load_config_json, restore_config_secrets, save_config_json
+    from src.draw_check import notify_keywords
     from src.notify import reset_notify_config_cache
 
+    try:
+        notify_keywords(request)
+    except ValueError as exc:
+        raise AppError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
     # 占位符恢复真实值；防止任意非 dict 结构（外层由 FastAPI dict 校验保证）
     restored = restore_config_secrets(load_config_json("notify.json"), request)
     save_config_json("notify.json", restored)
     reset_notify_config_cache()
     # 响应再次脱敏：绝不把恢复后的真实凭据回显给前端
-    return {"ok": True, "config": sanitize_config_secrets(restored)}
+    return api_get_notify_settings()
 
 
 @app.post("/api/settings/llm/test", tags=["stable"])

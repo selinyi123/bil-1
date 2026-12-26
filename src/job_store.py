@@ -81,7 +81,8 @@ def dumps_result_json(result: dict[str, Any] | None) -> str | None:
     raw = text.encode("utf-8")
     if len(raw) <= RESULT_JSON_MAX_BYTES:
         return text
-    keep_keys = ("login_phase", "skipped", "joined", "failed", "from_auto", "qrcode_refreshed_at")
+    keep_keys = ("login_phase", "skipped", "joined", "failed", "from_auto", "qrcode_refreshed_at",
+                 "partial_failure", "outcome_unknown", "failed_dynamic_id")
     slim: dict[str, Any] = {"_truncated": True, "keys": sorted(str(k) for k in result.keys())}
     for key in keep_keys:
         if key in result:

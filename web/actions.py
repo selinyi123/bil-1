@@ -6,7 +6,7 @@ import random
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from contextlib import redirect_stderr, redirect_stdout
 from typing import Any, Callable
 
@@ -47,6 +47,7 @@ from web.activity_service import (
     resolve_participate_lottery_type,
 )
 from src.watch_sync import save_watch_result, sync_watch_forwards
+from web.schemas.jobs import reject_participation_preview
 from web.user_messages import format_participation_log, sanitize_log
 
 logger = get_logger("job")
@@ -87,19 +88,6 @@ def _payload_joined_success(payload: dict[str, Any]) -> bool:
     return all(item.ok for item in actions)
 
 
-def _require_participate_success(payload: dict[str, Any]) -> None:
-    status = str(payload.get("status") or "")
-    if status == "skipped":
-        raise RuntimeError(str(payload.get("message") or "该活动不可参与"))
-    if status != "joined" or not _payload_joined_success(payload):
-        raise RuntimeError(str(payload.get("message") or "参与失败"))
-
-
-def _normalize_participate_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    _require_participate_success(payload)
-    return dict(payload)
-
-
 def _participate_dynamic_payload(
     dynamic_id: str,
     on_step: Callable[[int, int, str, str], None],
@@ -125,7 +113,17 @@ def _participate_dynamic_payload(
             lottery_type=resolved_type,
             account_context=account_context,
         )
-    return _normalize_participate_payload(payload)
+    if not _payload_joined_success(payload):
+        steps = payload.get("actions") or []
+        unknown = any((a.get("extra") or {}).get("outcome_unknown") for a in steps)
+        payload = {
+            "dynamic_id": dynamic_id, "lottery_type": resolved_type,
+            "status": "skipped" if payload.get("status") == "skipped" else "failed",
+            "message": sanitize_log(str(payload.get("message") or "参与未完成")),
+            "actions": steps, "outcome_unknown": unknown,
+            "partial_failure": unknown or any(a.get("ok") for a in steps),
+        }
+    return payload
 
 
 def _list_filter_params(params: dict[str, Any]) -> dict[str, str | None]:
@@ -374,6 +372,7 @@ def run_action(
     account_context: AccountContext | None = None,
 ) -> dict[str, Any]:
     params = params or {}
+    reject_participation_preview(action, params)
     progress = on_progress or _noop_progress
     log_lines: list[str] = []
     _raise_if_cancelled(cancel_event)
@@ -914,6 +913,12 @@ def run_action(
                 account_context=account_context,
             )
 
+        if payload["status"] != "joined":
+            return {
+                "ok": False, "message": payload["message"], "result": payload,
+                "log": format_participation_log(payload),
+            }
+
         # 账号绑定任务不写共享 ActivityRow：账号态由 ParticipationRow(uid) 承载，
         # 写共享行会污染其他账号（见 SPEC 4.1）。
         if account_uid is None:
@@ -1071,6 +1076,8 @@ def run_action(
 
         account_uid = getattr(account_context, "uid", None)
 
+        outcomes: dict[str, dict[str, Any]] = {}
+
         def _participate_triple_target(target: dict[str, Any]) -> dict[str, Any]:
             if cancel_event and cancel_event.is_set():
                 raise ValueError("任务已取消")
@@ -1108,6 +1115,10 @@ def run_action(
                     account_context=account_context,
                 )
 
+            with progress_lock:
+                outcomes[dynamic_id] = payload
+            if payload["status"] != "joined":
+                raise RuntimeError(payload["message"])
             if account_uid is None:
                 mark_enriched_joined(dynamic_id)
             with progress_lock:
@@ -1157,43 +1168,32 @@ def run_action(
                         _emit_triple_progress(log_append=f"{dynamic_id}：失败")
                         for pending in future_to_id:
                             pending.cancel()
-                        completed_summary = [
-                            {
-                                "dynamic_id": item["dynamic_id"],
-                                "activity_title": item["activity_title"],
-                                "lottery_type": item["lottery_type"],
-                                "actions": [
-                                    {
-                                        "action": a.get("action"),
-                                        "ok": a.get("ok"),
-                                    }
-                                    for a in (item["payload"].get("actions") or [])
-                                ],
-                            }
-                            for item in results
-                        ]
-                        # 未完成但已开始执行的活动：外部副作用可能已发生，如实标记 partial
-                        with progress_lock:
-                            completed_ids = {str(item["dynamic_id"]) for item in completed_summary}
-                            for target in targets:
-                                did = str(target.get("dynamic_id") or "")
-                                if did in completed_ids:
-                                    continue
-                                started = list(task_executed_actions.get(did) or [])
-                                if not started:
-                                    continue
-                                completed_summary.append(
-                                    {
-                                        "dynamic_id": did,
-                                        "activity_title": str(target.get("activity_title") or did),
-                                        "lottery_type": str(target.get("lottery_type") or ""),
-                                        "actions": [
-                                            {"action": name, "ok": None, "partial": True}
-                                            for name in started
-                                        ],
-                                        "partial": True,
-                                    }
-                                )
+                        # 等已发出的请求收口，再从各活动的真实回执生成摘要。
+                        wait([f for f in future_to_id if not f.cancelled()])
+                        completed_summary = []
+                        for target in targets:
+                            did = str(target.get("dynamic_id") or "")
+                            outcome = outcomes.get(did, {})
+                            started = task_executed_actions.get(did) or []
+                            if not outcome and not started:
+                                continue
+                            steps = [
+                                {"action": a.get("action"), "ok": a.get("ok"),
+                                 **({"detail": sanitize_log(a["detail"])} if a.get("detail") and not a.get("ok") else {}),
+                                 **({"extra": a["extra"]} if a.get("extra") else {})}
+                                for a in outcome.get("actions") or []
+                            ]
+                            if not outcome:
+                                steps = [{"action": name, "ok": None, "partial": True} for name in started]
+                            completed_summary.append({
+                                "dynamic_id": did,
+                                "activity_title": str(target.get("activity_title") or did),
+                                "lottery_type": str(target.get("lottery_type") or ""),
+                                "status": outcome.get("status", "failed"),
+                                "partial": outcome.get("status") != "joined",
+                                "outcome_unknown": outcome.get("outcome_unknown", not outcome),
+                                "actions": steps,
+                            })
                         raise TripleParticipateFailed(
                             f"三连参与失败（{dynamic_id}）：{exc}",
                             completed=completed_summary,
@@ -1229,52 +1229,50 @@ def run_action(
         }
 
     if action == "check_prize":
-        # 中奖深检（@/回复/私信 + 关键词 + 推送；送达确认后才标记私信已读）
         from src.draw_check import _build_desp, check_prize_draw
 
-        def on_step(step: int, total: int, message: str, **_kwargs: Any) -> None:
-            progress(step=step, total=total, message=message)
-
         progress(step=1, total=2, message="正在深检未读消息…")
+        push = _parse_bool(params.get("push"), default=True)
         with BilibiliClient(account_context=account_context) as client:
             result = check_prize_draw(
-                client,
-                push=bool(params.get("push", True)),
-                account_uid=account_context.uid if account_context else None,
+                client, push=push, account_uid=account_context.uid if account_context else None,
             )
-        total_hits = result["total"]
+        total = result["total"]
         delivered = result["delivered"]
-        acknowledged = result["acknowledged"]
-        if total_hits and not delivered:
-            delivery_note = "，命中但通知未送达（私信保留未读）"
-        elif delivered and not acknowledged:
-            delivery_note = "，已推送但私信标记已读失败（可能重复提醒）"
-        elif delivered:
-            delivery_note = "，已推送通知"
+        failed = result.get("failed_sources", [])
+        labels = {"at": "@我的", "reply": "回复", "dm": "私信"}
+        all_failed = len(failed) == len(labels)
+        if all_failed:
+            message = "中奖深检失败，全部消息来源读取失败"
+        elif result.get("partial"):
+            message = f"中奖深检部分完成，已查到 {total} 条命中"
+            if failed:
+                message += "，未能读取" + "、".join(labels[key] for key in failed)
         else:
-            delivery_note = ""
-        message = f"中奖深检完成：命中 {total_hits} 条{delivery_note}"
+            message = f"中奖深检完成，命中 {total} 条"
+        if total and not push:
+            message += "，本次未启用推送"
+        elif total and not delivered:
+            message += "，通知未确认送达"
+        elif delivered:
+            message += "，已推送通知"
+        if result.get("dm_incomplete"):
+            message += f"，{result['dm_incomplete']} 个私信会话未核对完整，保留未读"
+        if result.get("ack_failed"):
+            message += f"，{result['ack_failed']} 个私信会话标记已读失败，可能重复提醒"
+        elif not delivered and result.get("ack_required"):
+            message += "，私信保留未读"
+
         progress(step=2, total=2, message=message)
-        logger.info(
-            "中奖深检 done total=%s delivered=%s acknowledged=%s",
-            total_hits,
-            delivered,
-            acknowledged,
-        )
+        logger.info("中奖深检 total=%s failed_sources=%s delivered=%s acknowledged=%s",
+                    total, failed, delivered, result["acknowledged"])
+        summary = {key: value for key, value in result.items() if key not in labels}
+        summary.update({f"{key}_count": len(result.get(key) or []) for key in labels})
         return {
-            "ok": True,
+            "ok": not all_failed,
             "message": message,
-            "result": {
-                "total": total_hits,
-                "pushed": delivered,
-                "delivered": delivered,
-                "acknowledged": acknowledged,
-                "at_count": len(result.get("at") or []),
-                "reply_count": len(result.get("reply") or []),
-                "dm_count": len(result.get("dm") or []),
-                "send_result": result.get("send_result") or {},
-            },
-            "log": _build_desp(result).strip() or f"中奖深检完成：命中 {total_hits} 条",
+            "result": summary,
+            "log": (message + "\n" + _build_desp(result)).strip(),
         }
 
     if action == "clear_follows":
@@ -1282,10 +1280,7 @@ def run_action(
         # 安全默认：dry_run=True，真实删除/取关必须由前端显式确认后传 dry_run=false
         from src.clear_follows import clear_follows
 
-        def on_step(step: int, total: int, message: str, **_kwargs: Any) -> None:
-            progress(step=step, total=total, message=message)
-
-        dry_run = _parse_bool(params.get("dry_run"), default=True)
+        dry_run = params.get("dry_run") is not False
         progress(step=1, total=1, message="正在清理动态与关注…")
         with BilibiliClient() as client:
             result = clear_follows(
@@ -1297,14 +1292,21 @@ def run_action(
             )
         skipped_extra = ""
         if result.get("skipped_unowned"):
-            skipped_extra += f"，跳过非 Binggo 转发 {result['skipped_unowned']} 条"
+            skipped_extra += f"，保留归属不明的转发 {result['skipped_unowned']} 条"
+        if result.get("skipped_unowned_follows"):
+            skipped_extra += f"，保留归属不明的关注 {result['skipped_unowned_follows']} 人"
         if result.get("skipped_whitelist"):
-            skipped_extra += f"，跳过白名单作者 {result['skipped_whitelist']} 条"
-        message = (
-            f"清理完成：删除动态 {result['deleted']} 条，取关 {result['unfollowed']} 人"
-            f"{skipped_extra}"
-            + ("（预演，未实际执行）" if dry_run else "")
-        )
+            skipped_extra += f"，白名单保护或作者不明 {result['skipped_whitelist']} 条"
+        prefix = "清理预演，预计" if dry_run else "清理结果，已"
+        message = f"{prefix}删除动态 {result['deleted']} 条，取关 {result['unfollowed']} 人{skipped_extra}"
+        if result.get("partial"):
+            message += "。未能完整读取所有动态或关注"
+        if result.get("failed"):
+            message += f"。{result['failed']} 项未确认成功"
+        if result.get("outcome_unknown"):
+            message += "，写入结果未知，请到 B 站核实"
+        if dry_run:
+            message += "（未实际执行）"
         progress(step=1, total=1, message=message)
         logger.info(
             "清理完成 deleted=%s unfollowed=%s skipped_unowned=%s skipped_whitelist=%s",
@@ -1314,7 +1316,7 @@ def run_action(
             result.get("skipped_whitelist"),
         )
         return {
-            "ok": True,
+            "ok": not result.get("failed"),
             "message": message,
             "result": result,
             "log": message,

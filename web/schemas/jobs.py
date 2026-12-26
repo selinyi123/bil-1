@@ -59,7 +59,7 @@ class _ClearFollowsParams(BaseModel):
     max_days: int | None = Field(default=None, ge=1, le=365)
     delete_dynamic: bool | None = None
     white_list: str | None = None
-    dry_run: bool | None = None
+    dry_run: bool | None = Field(default=None, strict=True)
 
 
 class _CheckPrizeParams(BaseModel):
@@ -87,6 +87,11 @@ _PARAM_MODELS: dict[str, type[BaseModel]] = {
 }
 
 
+def reject_participation_preview(action: str, params: dict[str, Any]) -> None:
+    if action in {"participate", "participate_triple"} and ("dry_run" in params or "dryRun" in params):
+        raise AppError(ErrorCode.VALIDATION_ERROR, "参与不支持 dry_run 预演，未执行任何参与操作")
+
+
 def validate_job_params(action: str, params: dict[str, Any] | None) -> dict[str, Any]:
     """按 action 校验并规范化 JobRequest.params。
 
@@ -98,6 +103,7 @@ def validate_job_params(action: str, params: dict[str, Any] | None) -> dict[str,
     if model is None:
         return dict(params or {})
     raw = params if isinstance(params, dict) else {}
+    reject_participation_preview(action, raw)
     if "account_uid" in raw:
         raise AppError(
             ErrorCode.VALIDATION_ERROR,

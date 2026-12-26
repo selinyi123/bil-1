@@ -24,7 +24,7 @@ def test_judge_keywords_empty() -> None:
     assert judge_keywords("恭喜中奖，请填写地址", []) is False
 
 
-def _entry(talker_id: int, text: str, title: str = "") -> MessageEntry:
+def _entry(talker_id: int, text: str, title: str = "", seqno: int = 5) -> MessageEntry:
     return MessageEntry(
         msg_type=MessageType.REPLY,
         id=f"{talker_id}-{text}",
@@ -34,7 +34,7 @@ def _entry(talker_id: int, text: str, title: str = "") -> MessageEntry:
         title=title,
         text=text,
         unread_count=0,
-        raw={},
+        raw={"sender_uid": talker_id, "msg_seqno": seqno},
     )
 
 
@@ -49,7 +49,7 @@ def test_check_prize_draw_hits_and_pushes(monkeypatch) -> None:
         DmSession(talker_id=10, talker_name="路人", unread_count=1, timestamp=1, last_text="", is_follow=True, system_msg_type=0, raw={}),
     ]
     dm_messages = {
-        9: [_entry(9, "您好，您中奖了，请填写收货信息"), _entry(9, "另一个消息")],
+        9: [_entry(9, "您好，您中奖了，请填写收货信息"), _entry(9, "另一个消息", seqno=4)],
         10: [_entry(10, "你好")],
     }
     marked: list[int] = []

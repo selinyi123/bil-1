@@ -1,25 +1,15 @@
-"""清理动态与取关（源自 LAS lib/clear.js）。
-
-清理策略（与 Binggo 参与增强配置的关注分区联动）：
-1. 删除自己空间里超过 max_days 天的**由 Binggo 创建的**转发动态（可选）；
-2. 对当前参与增强配置使用的关注分区内用户批量取关（白名单排除）。
-
-安全不变量（P0）：
-- **只删除本地参与台账（participation_actions）中确认由 Binggo 成功转发
-  （repost ok=True 且状态 joined）的动态**；无法确认归属的一律跳过，
-  绝不只凭"是转发 + 超期"删除用户手动转发的内容。
-- 动态作者在白名单（white_list）中的同样跳过（白名单同时保护删除与取关）。
-- `dry_run` 默认 True：真实删除必须显式传 False。
-
-全部为静默容错：单个删除/取关失败不影响其余。
-"""
+"""只清理当前账号有归属证据的超期转发和临时关注，默认预演。"""
 from __future__ import annotations
 
-import json
 import time
+from collections import Counter
 from typing import Any
 
-from src.bilibili_client import BilibiliClient
+from sqlmodel import select
+
+from src.bilibili_client import BilibiliClient, WriteOutcomeUnknown
+from src.db.models import CleanupOwnershipRow
+from src.db.session import session_scope
 
 PARTITION_PAGE_SIZE = 50
 """关注分区接口的每页条数：不足一页即视为最后一页。"""
@@ -28,68 +18,35 @@ DEFAULT_MAX_DAYS = 30
 DEFAULT_PARTITION_NAME = "抽奖临时关注"
 
 
-def _owned_repost_dynamic_ids() -> tuple[frozenset[str], frozenset[str]]:
-    """收集 Binggo **真实创建**的转发动态 ID（归属台账，exact ownership）。
+def _owned_repost_dynamic_ids(uid: str) -> tuple[set[str], set[str]]:
+    with session_scope() as session:
+        rows = session.exec(
+            select(CleanupOwnershipRow).where(
+                CleanupOwnershipRow.uid == uid,
+                CleanupOwnershipRow.kind.in_(("repost", "legacy_repost")),
+            )
+        ).all()
+        exact = {r.target_id for r in rows if r.kind == "repost"}
+        known_sources = {r.dynamic_id for r in rows if r.kind == "repost"}
+        legacy = {r.dynamic_id for r in rows if r.kind == "legacy_repost"}
+        return exact, legacy - known_sources
 
-    返回 (exact_ids, legacy_source_ids)：
-    - exact_ids：repost 成功且 **记录了 extra.created_dynamic_id**（repost API
-      返回的真实新转发动态 id）→ cleanup 只精确匹配 feed 中该 id 的转发；
-    - legacy_source_ids：**旧版记录**（迁移前无 created id）中 repost 成功且
-      detail 不含"已转发"的源动态 id → 兼容旧记录按源 id 匹配。
-    任何异常或无法确认时返回空集 —— **宁可不删，不可误删**。
-    """
-    try:
-        from sqlmodel import select
 
-        from src.db.models import ParticipationActionRow
-        from src.db.session import session_scope
-        from src.db.uids import participation_uid
+def _owned_partition_members(uid: str, tagid: int) -> set[str]:
+    with session_scope() as session:
+        return set(session.exec(
+            select(CleanupOwnershipRow.target_id).where(
+                CleanupOwnershipRow.uid == uid, CleanupOwnershipRow.kind == "follow",
+                CleanupOwnershipRow.tagid == tagid,
+            )
+        ))
 
-        uid = participation_uid()
-        if not uid:
-            return frozenset(), frozenset()
-        exact: set[str] = set()
-        legacy_sources: set[str] = set()
-        with session_scope() as session:
-            rows = session.exec(
-                select(ParticipationActionRow).where(
-                    ParticipationActionRow.uid == uid,
-                    ParticipationActionRow.status == "joined",
-                )
-            ).all()
-            # 注意：必须在 session 存活期间读取字段（块外访问会触发
-            # DetachedInstanceError，被外层 except 吞掉导致整个函数静默返回空集）
-            for row in rows:
-                if not row.dynamic_id:
-                    continue
-                try:
-                    actions = json.loads(row.actions_json or "[]")
-                except ValueError:
-                    actions = []
-                has_created_id = False
-                reposted_new = False
-                for a in actions:
-                    if not (
-                        isinstance(a, dict)
-                        and a.get("action") == "repost"
-                        and a.get("ok")
-                        and "已转发" not in str(a.get("detail") or "")
-                    ):
-                        continue
-                    extra = a.get("extra")
-                    if isinstance(extra, dict):
-                        created_id = str(extra.get("created_dynamic_id") or "").strip()
-                        if created_id:
-                            exact.add(created_id)
-                            has_created_id = True
-                            continue
-                    reposted_new = True
-                if not has_created_id and reposted_new:
-                    # 旧记录（无 created id）：按源动态 id 兼容匹配
-                    legacy_sources.add(str(row.dynamic_id))
-        return frozenset(exact), frozenset(legacy_sources)
-    except Exception:
-        return frozenset(), frozenset()
+
+def _retire_ownership(uid: str, kind: str, target_id: str) -> None:
+    with session_scope() as session:
+        row = session.get(CleanupOwnershipRow, (uid, kind, target_id))
+        if row is not None:
+            session.delete(row)
 
 
 def _item_dynamic_id(item: dict) -> str:
@@ -155,8 +112,10 @@ def _item_source_author_uid(item: dict) -> int | None:
     orig = item.get("orig") or {}
     if isinstance(orig, dict):
         try:
-            value = int(orig.get("uid") or 0)
-            if value:
+            orig_modules = orig.get("modules") or {}
+            author = orig_modules.get("module_author") if isinstance(orig_modules, dict) else None
+            value = int(orig.get("uid") or (author.get("mid") if isinstance(author, dict) else 0) or 0)
+            if value > 0:
                 return value
         except (TypeError, ValueError):
             pass
@@ -164,7 +123,9 @@ def _item_source_author_uid(item: dict) -> int | None:
 
 
 def _item_is_repost(item: dict) -> bool:
-    """仅当动态为「转发」（desc.type == 1）时才可删除，原创动态绝不删。"""
+    """明确给出空间动态类型时优先采用该字段。"""
+    if "type" in item:
+        return item["type"] == "DYNAMIC_TYPE_FORWARD"
     modules = item.get("modules") or {}
     if isinstance(modules, list):
         modules = modules[0] if modules else {}
@@ -243,32 +204,59 @@ def clear_follows(
     except (TypeError, ValueError):
         max_days = DEFAULT_MAX_DAYS
     partition_name = _resolve_partition_name(partition_name)
+    account_uid = str(client.login_uid or "")
+    if not account_uid:
+        raise RuntimeError("无法确认清理账号")
+    dry_run = dry_run is not False
     now = int(time.time())
-    white_uids = {
-        int(part) for part in str(white_list or "").split(",") if part.strip().isdigit()
-    }
+    parts = [part.strip() for part in white_list.replace("，", ",").split(",") if part.strip()]
+    if any(not part.isdecimal() or int(part) <= 0 for part in parts):
+        raise ValueError("白名单只能填写正整数 UID，并用逗号分隔")
+    white_uids = {int(part) for part in parts}
     result: dict[str, Any] = {
         "scanned": 0,
         "deleted": 0,
         "unfollowed": 0,
         "skipped": 0,
         "skipped_unowned": 0,
+        "skipped_unowned_follows": 0,
         "skipped_whitelist": 0,
+        "partial": False,
+        "failed": 0,
+        "outcome_unknown": False,
         "partition_name": partition_name,
         "max_days": max_days,
         "delete_dynamic": bool(delete_dynamic),
         "dry_run": bool(dry_run),
     }
 
-    # 1) 删除超期转发动态（仅限 Binggo 归属台账内的动态）
+    def apply_cleanup(kind: str, target: str, dynamic_id: str = "") -> None:
+        counter = "deleted" if dynamic_id else "unfollowed"
+        if dry_run:
+            result[counter] += 1
+            return
+        try:
+            ok = client.delete_dynamic(dynamic_id) if dynamic_id else client.cancel_attention(int(target))
+        except WriteOutcomeUnknown:
+            result["outcome_unknown"] = True
+            ok = False
+        if ok:
+            result[counter] += 1
+            _retire_ownership(account_uid, kind, target)
+        else:
+            result["failed"] += 1
+
+    # 先读完整快照。旧记录仅在扫描完整且同源唯一时才允许兼容匹配。
     if delete_dynamic:
-        exact_ids, legacy_source_ids = _owned_repost_dynamic_ids()
+        exact_ids, legacy_source_ids = _owned_repost_dynamic_ids(account_uid)
         offset = ""
+        snapshot: dict[str, dict] = {}
+        complete = False
         for _ in range(20):
             data = client.get_my_space_feed(offset)
             if not data:
                 break
-            items = data.get("items") or []
+            items = data.get("items")
             if not isinstance(items, list):
                 break
             result["scanned"] += len(items)
@@ -276,45 +264,45 @@ def clear_follows(
                 if not isinstance(item, dict):
                     continue
                 dynamic_id = _item_dynamic_id(item)
-                pub_ts = _item_pub_ts(item)
-                if not dynamic_id or not pub_ts:
+                if not dynamic_id or not _item_is_repost(item):
                     result["skipped"] += 1
                     continue
-                if not _item_is_repost(item):
-                    # 只清理转发的抽奖动态，原创动态一律跳过
-                    result["skipped"] += 1
-                    continue
-                source_id = _item_source_dynamic_id(item)
-                # 归属校验（exact ownership）：
-                # - 新记录：feed 转发自身 id ∈ exact_ids（Binggo 创建的精确匹配）
-                # - 旧记录（无 created id）：源动态 id ∈ legacy_source_ids 兼容
-                # 都不命中 → 非 Binggo 创建的转发绝不删除（含用户手动转发）
-                owned_exact = dynamic_id in exact_ids
-                owned_legacy = bool(source_id) and source_id in legacy_source_ids
-                if not owned_exact and not owned_legacy:
-                    result["skipped_unowned"] += 1
-                    result["skipped"] += 1
-                    continue
-                author_uid = _item_source_author_uid(item)
-                if author_uid is not None and author_uid in white_uids:
-                    # 白名单同时保护删除与取关（按源动态作者匹配）
-                    result["skipped_whitelist"] += 1
-                    result["skipped"] += 1
-                    continue
-                if now - pub_ts > max_days * 86400:
-                    if dry_run or client.delete_dynamic(dynamic_id):
-                        result["deleted"] += 1
-                else:
-                    result["skipped"] += 1
+                snapshot[dynamic_id] = item
             if not data.get("has_more"):
+                complete = data.get("has_more") is False
                 break
-            offset = str(data.get("offset") or "")
-            if not offset:
+            next_offset = str(data.get("offset") or "")
+            if not next_offset or next_offset == offset:
                 break
+            offset = next_offset
 
-    # 2) 分区批量取关。注意：这与“删除了哪些动态”是两个独立范围；
-    # 只依据关注分区 + 白名单决定，不再用“对应 UP”这样的误导语义。
-    for tag in client.get_relation_tags() or []:
+        result["partial"] = not complete
+        source_counts = Counter(_item_source_dynamic_id(item) for item in snapshot.values())
+        for dynamic_id, item in snapshot.items():
+            source_id = _item_source_dynamic_id(item)
+            pub_ts = _item_pub_ts(item)
+            author_uid = _item_source_author_uid(item)
+            if dynamic_id in exact_ids:
+                kind, target = "repost", dynamic_id
+            elif complete and source_id in legacy_source_ids and source_counts[source_id] == 1:
+                kind, target = "legacy_repost", source_id
+            else:
+                result["skipped_unowned"] += 1
+                result["skipped"] += 1
+                continue
+            if white_uids and (author_uid is None or author_uid in white_uids):
+                result["skipped_whitelist"] += 1
+                result["skipped"] += 1
+            elif pub_ts <= 0 or now - pub_ts <= max_days * 86400:
+                result["skipped"] += 1
+            else:
+                apply_cleanup(kind, target, dynamic_id)
+
+    # 分区里的手动关注、旧版本未确认新增的关注均不取关。
+    tags = client.get_relation_tags()
+    if tags is None:
+        result["partial"] = True
+    for tag in tags or []:
         if not isinstance(tag, dict):
             continue
         if str(tag.get("name")) != partition_name:
@@ -332,20 +320,33 @@ def clear_follows(
         seen: set[int] = set()
         for pn in range(1, 101):
             page = client.get_partition_uids(tagid, pn=pn)
+            if page is None:
+                result["partial"] = True
+                break
             if not page:
                 break
+            before = len(seen)
             for uid in page:
                 if uid not in seen:
                     seen.add(uid)
                     member_uids.append(uid)
             if len(page) < PARTITION_PAGE_SIZE:
                 break
+            if len(seen) == before:
+                result["partial"] = True
+                break
+        else:
+            result["partial"] = True
 
+        owned = _owned_partition_members(account_uid, tagid)
         for uid in member_uids:
             if uid in white_uids:
                 result["skipped"] += 1
                 continue
-            if dry_run or client.cancel_attention(uid):
-                result["unfollowed"] += 1
+            if str(uid) not in owned:
+                result["skipped_unowned_follows"] += 1
+                result["skipped"] += 1
+                continue
+            apply_cleanup("follow", str(uid))
 
     return result

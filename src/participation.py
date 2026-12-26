@@ -5,16 +5,18 @@ from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from src.bilibili_auth import require_login
-from src.bilibili_client import BilibiliClient
+from src.bilibili_client import BilibiliClient, WriteOutcomeUnknown, api_code
 from src.lottery_actions import (
     ACTION_INTERVAL_SEC,
     DEFAULT_PARTICIPATE_TEXT,
+    PARTICIPATION_STEPS,
+    ActionName,
     ActionResult,
     execute_full_participation,
     follow_user,
     is_following,
+    unconfirmed_state,
     resolve_sender_uid,
-    _api_code,
 )
 from src.lottery_api import (
     fetch_dynamic_detail,
@@ -22,11 +24,8 @@ from src.lottery_api import (
     fetch_notice_for_reserve,
     is_upower_dynamic,
 )
-from sqlmodel import col, select
-
 from src.db.activity_codec import activity_dict_to_row, row_to_activity_dict
-from src.db.json_cols import dumps_json
-from src.db.models import ActivityRow, ParticipationActionRow, ParticipationRow
+from src.db.models import ActivityRow, ParticipationRow
 from src.db.session import session_scope
 from src.db.uids import participation_uid
 from src.participation_log import (
@@ -34,7 +33,7 @@ from src.participation_log import (
     ParticipationOutcome,
     participation_succeeded,
     serialize_actions,
-    _MAX_ENTRIES_PER_UID,
+    store_action_record,
 )
 from src.user_data_lock import user_data_thread_lock
 from src.participate_text import resolve_participate_text_for_activity
@@ -130,32 +129,7 @@ def record_participation_outcome_unlocked(
     dynamic_id = str(record.dynamic_id or "").strip()
     now = int(time.time())
     with session_scope() as session:
-        # (a) 动作日志
-        session.add(
-            ParticipationActionRow(
-                uid=uid,
-                recorded_at=int(record.recorded_at),
-                dynamic_id=dynamic_id,
-                lottery_type=str(record.lottery_type or ""),
-                status=str(record.status or ""),
-                message=str(record.message or ""),
-                action_text=str(record.action_text or ""),
-                actions_json=dumps_json(record.actions or []),
-                context_snapshot_json=dumps_json(record.context_snapshot or {}),
-            )
-        )
-        session.flush()
-        rows = session.exec(
-            select(ParticipationActionRow)
-            .where(ParticipationActionRow.uid == uid)
-            .order_by(
-                col(ParticipationActionRow.recorded_at).desc(),
-                col(ParticipationActionRow.id).desc(),
-            )
-        ).all()
-        for stale in rows[_MAX_ENTRIES_PER_UID:]:
-            session.delete(stale)
-
+        store_action_record(session, uid, record)
         if not mark_joined or not dynamic_id:
             return
 
@@ -271,6 +245,11 @@ def _resolve_action_text(
     }
 
 
+def _failed_action(name: ActionName, exc: RuntimeError) -> ActionResult:
+    extra = {"outcome_unknown": True} if isinstance(exc, WriteOutcomeUnknown) else None
+    return ActionResult(name, False, str(exc).strip() or "操作失败", extra)
+
+
 def participate_five_action_lottery(
     client: BilibiliClient,
     *,
@@ -337,15 +316,19 @@ def participate_five_action_lottery(
             return result
         sender_uid = int(notice.get("sender_uid") or 0) or None
 
+    actions: list[ActionResult] = []
     try:
-        actions, context = execute_full_participation(
+        _, context = execute_full_participation(
             client,
             dynamic_id=dynamic_id,
             sender_uid=sender_uid,
             action_text=text,
             on_step=on_step,
+            actions=actions,
         )
-    except RuntimeError as exc:
+    except Exception as exc:
+        if isinstance(exc, WriteOutcomeUnknown):
+            actions.append(_failed_action(PARTICIPATION_STEPS[len(actions)], exc))
         message = str(exc).strip() or "参与失败"
         if "无法获取动态详情" in message:
             message = "无法获取动态详情，请稍后重试"
@@ -355,10 +338,12 @@ def participate_five_action_lottery(
             status="failed",
             message=message,
             action_text=text,
-            actions=[],
-            context_snapshot=_notice_snapshot(notice),
+            actions=actions,
+            context_snapshot={**_notice_snapshot(notice), **text_meta},
         )
         _persist_result(result=result, persist=persist, account_uid=account_uid)
+        if not isinstance(exc, RuntimeError):
+            raise
         return result
 
     if participation_succeeded(actions, lottery_type=lottery_type):
@@ -400,6 +385,8 @@ def _resolve_reserve_info(client: BilibiliClient, dynamic_id: str) -> dict[str, 
     reserve_id = reserve.get("rid")
     if not reserve_id:
         raise RuntimeError("动态中未找到预约组件 rid")
+    if str(button.get("status")) not in {"1", "2"}:
+        raise RuntimeError("预约状态未确认，未执行关注或预约")
     sender_uid: int | None
     try:
         sender_uid = resolve_sender_uid(item)
@@ -441,24 +428,18 @@ def _reserve_click(
         referer=referer,
         raise_on_code=False,
     )
-    code = _api_code(payload)
+    code = api_code(payload)
     if code == 0:
-        data = payload.get("data") or {}
-        final_status = int(data.get("final_btn_status") or 0)
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        final_status = str(data.get("final_btn_status") or "")
         toast = str(data.get("toast") or "")
-        if final_status == RESERVE_RESERVED_STATUS:
-            return ActionResult("reserve", True, toast or "预约成功")
-        if "预约成功" in toast or "已参与" in toast:
-            return ActionResult("reserve", True, toast)
         if "取消" in toast:
-            return ActionResult("reserve", False, toast or "预约操作被取消")
-        return ActionResult(
-            "reserve",
-            False,
-            toast or f"预约结果未确认（status={final_status}）",
-        )
+            return ActionResult("reserve", False, toast)
+        if final_status == str(RESERVE_RESERVED_STATUS) or (not final_status and toast in {"预约成功", "已参与"}):
+            return ActionResult("reserve", True, toast or "预约成功")
+        return ActionResult("reserve", False, "预约结果未知，请在平台核实", {"outcome_unknown": True})
     message = str(payload.get("message") or payload.get("msg") or "")
-    if "已预约" in message:
+    if "已预约" in message and "取消" not in message:
         return ActionResult("reserve", True, "已预约")
     return ActionResult("reserve", False, f"code={code} {message}".strip())
 
@@ -536,12 +517,15 @@ def participate_reserve_lottery(
         on_step(1, total_steps, f"正在关注（1/{total_steps}）", "follow")
     try:
         csrf, _ = _require_login_for_client(client)
-        if is_following(client, uid=sender_uid, referer=referer):
+        followed = is_following(client, uid=sender_uid, referer=referer)
+        if followed is None:
+            follow_action = unconfirmed_state("follow")
+        elif followed:
             follow_action = ActionResult("follow", True, f"uid={sender_uid} 已关注，跳过")
         else:
             follow_action = follow_user(client, uid=sender_uid, csrf=csrf, referer=referer)
     except RuntimeError as exc:
-        follow_action = ActionResult("follow", False, str(exc).strip() or "关注失败")
+        follow_action = _failed_action("follow", exc)
 
     actions: list[ActionResult] = [follow_action]
     snapshot = _context_snapshot(
@@ -571,15 +555,25 @@ def participate_reserve_lottery(
 
     time.sleep(ACTION_INTERVAL_SEC)
 
-    if on_step:
-        on_step(2, total_steps, f"正在预约（2/{total_steps}）", "reserve")
-    reserve_action = _reserve_click(
-        client,
-        dynamic_id=dynamic_id,
-        reserve_id=reserve_info["reserve_id"],
-        reserve_total=reserve_info["reserve_total"],
-        button_status=reserve_info["button_status"],
-    )
+    try:
+        if on_step:
+            on_step(2, total_steps, f"正在预约（2/{total_steps}）", "reserve")
+        reserve_action = _reserve_click(
+            client,
+            dynamic_id=dynamic_id,
+            reserve_id=reserve_info["reserve_id"],
+            reserve_total=reserve_info["reserve_total"],
+            button_status=reserve_info["button_status"],
+        )
+    except RuntimeError as exc:
+        reserve_action = _failed_action("reserve", exc)
+    except Exception as exc:
+        result = ParticipateResult(
+            dynamic_id=dynamic_id, lottery_type="预约抽奖", status="failed",
+            message=str(exc), action_text="", actions=actions, context_snapshot=snapshot,
+        )
+        _persist_result(result=result, persist=persist, account_uid=account_uid)
+        raise
     actions.append(reserve_action)
 
     if participation_succeeded(actions, lottery_type="预约抽奖"):

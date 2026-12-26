@@ -35,6 +35,7 @@ interface ActionResult {
   action?: string;
   ok?: boolean | null;
   detail?: string;
+  extra?: { outcome_unknown?: boolean; state_unknown?: boolean; ownership_unknown?: boolean };
   [key: string]: unknown;
 }
 
@@ -184,6 +185,17 @@ export function classifyFailureText(message: string | undefined, action: string 
 }
 
 export function classifyJobFailure(job: JobStatus) {
+  if (job.result?.outcome_unknown || job.message?.includes("写入结果未知")) {
+    return {
+      kind: "outcome_unknown",
+      severity: "warning",
+      title: "操作结果待核实",
+      message: sanitizeUserText(job.message) || "操作结果待核实",
+      hint: "请先到 B 站核对待确认的操作，直接重试可能重复提交。",
+      actions: [],
+      retryable: false,
+    };
+  }
   return classifyFailureText(job?.message, job?.action, job?.log);
 }
 
@@ -643,7 +655,7 @@ export function payloadJoinedSuccess(payload: Record<string, any> | null | undef
 }
 
 export function summarizeTripleResult(result: Record<string, any>) {
-  const items = result?.items || [];
+  const items = result?.items || result?.completed || [];
   let joined = 0;
   let failed = 0;
   for (const item of items) {
@@ -659,12 +671,18 @@ export function renderActionChips(actions: ActionResult[]) {
     <div class="participation-result-steps">
       ${actions
         .map((item) => {
-          const label = (ACTION_LABELS as Record<string, string>)[item?.action || ""] || item?.action || "步骤";
+          let label = (ACTION_LABELS as Record<string, string>)[item?.action || ""] || item?.action || "步骤";
           let stepState = "skipped";
           let icon = "○";
-          if (item?.ok === true) {
+          if (item?.extra?.outcome_unknown || item?.partial) {
+            icon = "?";
+            label += "待核实";
+          } else if (item?.extra?.state_unknown) {
+            label += "未执行";
+          } else if (item?.ok === true) {
             stepState = "done";
             icon = "✓";
+            if (item?.extra?.ownership_unknown) label += "（未取得 ID）";
           } else if (item?.ok === false) {
             stepState = "failed";
             icon = "×";
@@ -753,7 +771,7 @@ export function renderParticipationStepResults(result: Record<string, any>) {
 
 export function renderTripleParticipationResults(result: Record<string, any>) {
   const targets: any[] = result?.targets || [];
-  const items: any[] = result?.items || [];
+  const items: any[] = result?.items || result?.completed || [];
   const itemMap = new Map(items.map((item) => [String(item?.dynamic_id || ""), item]));
   const rows = (targets.length ? targets : items).map((entry) => {
     const dynamicId = String(entry?.dynamic_id || "");
@@ -765,7 +783,9 @@ export function renderTripleParticipationResults(result: Record<string, any>) {
     const status = String(payload?.status || "");
     let statusLabel = "未完成";
     let statusClass = "skipped";
-    if (succeeded) {
+    if (payload?.outcome_unknown) {
+      statusLabel = "待核实";
+    } else if (succeeded) {
       statusLabel = "成功";
       statusClass = "success";
     } else if (status === "failed" || (status === "joined" && !payloadJoinedSuccess(payload))) {
@@ -812,7 +832,11 @@ export function showParticipationResult(job: JobStatus) {
   let title = "参与未完成";
   const allSucceeded =
     job.state === "success" && total > 0 && joined >= total && failed === 0;
-  if (allSucceeded) {
+  if (result.outcome_unknown) {
+    tone = "is-partial";
+    icon = "?";
+    title = "参与结果待核实";
+  } else if (allSucceeded) {
     tone = "is-success";
     icon = "✓";
     title = isTriple ? "三连参与完成" : "参与成功";
@@ -1196,7 +1220,7 @@ let jobStarting = false;
 
 export function collectFinishedDynamicIds(job: JobStatus) {
   if (job.action === "participate_triple") {
-    return ((job.result?.items as any[]) || []).map((item) => item?.dynamic_id).filter(Boolean);
+    return ((job.result?.items || job.result?.completed || []) as any[]).map((item) => item?.dynamic_id).filter(Boolean);
   }
   if (job.action === "participate" && job.result?.dynamic_id) {
     return [job.result.dynamic_id];
@@ -1226,7 +1250,10 @@ export async function handleJobCompletion(job: JobStatus) {
       showParticipationResult(job);
     }
   } else if (job.state === "success") {
-    if (job.action && SYNC_TOAST_ACTIONS.has(job.action)) {
+    if (job.action === "check_prize" || job.action === "clear_follows") {
+      const warning = job.result?.partial || job.result?.ack_failed || job.result?.delivery_unconfirmed;
+      showToast(sanitizeUserText(job.message) || "任务完成", warning ? "warning" : "success");
+    } else if (job.action && SYNC_TOAST_ACTIONS.has(job.action)) {
       const detail = formatToastDetail(job);
       showToast(sanitizeUserText(job.message) || "任务完成", "success", detail);
     }

@@ -4,8 +4,8 @@ import random
 from dataclasses import dataclass
 from typing import Literal
 
-from src.bilibili_client import BilibiliClient
-from src.lottery_actions import REPLY_MAIN_URL, _api_code
+from src.bilibili_client import BilibiliClient, api_code
+from src.lottery_actions import REPLY_MAIN_URL
 from src.lottery_api import fetch_dynamic_detail
 from src.sources.common import opus_link
 from src.user_settings import (
@@ -101,7 +101,7 @@ def fetch_reply_messages(
             )
         except RuntimeError:
             break
-        if _api_code(payload) != 0:
+        if api_code(payload) != 0:
             break
         data = payload.get("data") or {}
         if not isinstance(data, dict):

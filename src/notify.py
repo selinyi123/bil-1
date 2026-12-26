@@ -49,40 +49,28 @@ from src.config_files import load_json_cached, reset_json_cache
 _TIMEOUT = 10.0
 
 
-def _as_int(value: Any) -> int | None:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _http_ok(response: Any, *, ok_codes: tuple[int, ...] = (0,)) -> bool:
-    """渠道响应确认：HTTP >= 400 或业务 JSON 明确报错视为失败（不产生假发送成功）。
-
-    - 成功码按渠道约定（多数为 0；bark/pushplus 为 200）；
-    - 2xx 但无法解析 JSON 的响应视为到达（部分渠道返回纯文本，不再额外惩罚）；
-    - 解析出的业务码不在 ok_codes 中 → 失败（如 telegram 401、钉钉 errcode!=0）。
-    """
-    if int(getattr(response, "status_code", 200) or 200) >= 400:
+def _http_ok(response: Any, *, field: str = "code", ok_codes: tuple[int, ...] = (0,)) -> bool:
+    """HTTP 成功且具有对应渠道的肯定回执，才可以消费私信未读。"""
+    status = getattr(response, "status_code", None)
+    if type(status) is not int or not 200 <= status < 300:
         return False
     try:
         body = response.json()
     except (ValueError, AttributeError):
-        return True
-    if not isinstance(body, dict):
-        return True
-    if "errcode" in body:
-        code = _as_int(body.get("errcode"))
-        # fail-closed：provider 明确给了业务码但无法解析 → 视为失败（中奖通知链路宁严勿宽）
-        return code is not None and code in ok_codes
-    if "code" in body:
-        code = _as_int(body.get("code"))
-        return code is not None and code in ok_codes
-    if "success" in body:
-        return body["success"] is True
-    if "ok" in body:
-        return body["ok"] is True
-    return True
+        return False
+    if not isinstance(body, dict) or field not in body:
+        return False
+    if any(body[key] is not True for key in ("ok", "success") if key in body):
+        return False
+    for key in ("code", "errcode", "errno", "error_code", "StatusCode"):
+        if key in body:
+            value = body[key]
+            accepted = ok_codes if key == field else (0,)
+            if type(value) not in (int, str) or str(value) not in {str(n) for n in accepted}:
+                return False
+    if field == "id":
+        return all(type(body.get(key)) is int and body[key] > 0 for key in ("id", "appid"))
+    return field in {"code", "errcode", "errno", "ok", "success"}
 
 
 def _config_path() -> Path:
@@ -117,7 +105,7 @@ def _serverchan(cfg: dict, title: str, desp: str) -> str | None:
         return None
     try:
         response = httpx.get(f"https://sc.ftqq.com/{key}.send", params={"text": title, "desp": desp}, timeout=_TIMEOUT)
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response, field="errno"):
             return None
         return "serverchan"
     except httpx.HTTPError:
@@ -130,7 +118,7 @@ def _sct(cfg: dict, title: str, desp: str) -> str | None:
         return None
     try:
         response = httpx.get(f"https://sctapi.ftqq.com/{key}.send", params={"title": title, "desp": desp}, timeout=_TIMEOUT)
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response):
             return None
         return "sct"
     except httpx.HTTPError:
@@ -148,7 +136,7 @@ def _coolpush(cfg: dict, title: str, desp: str) -> str | None:
             data={"c": title, "title": title, "d": desp},
             timeout=_TIMEOUT,
         )
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response):
             return None
         return "coolpush"
     except httpx.HTTPError:
@@ -185,7 +173,7 @@ def _pushdeer(cfg: dict, title: str, desp: str) -> str | None:
             data={"pushkey": key, "text": title, "desp": desp},
             timeout=_TIMEOUT,
         )
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response):
             return None
         return "pushdeer"
     except httpx.HTTPError:
@@ -204,7 +192,7 @@ def _telegram(cfg: dict, title: str, desp: str) -> str | None:
             timeout=_TIMEOUT,
         )
         # telegram 明确返回 {"ok": false}（401/403 时 HTTP 层也会 >=400）
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response, field="ok"):
             return None
         return "telegram"
     except httpx.HTTPError:
@@ -236,7 +224,7 @@ def _dingtalk(cfg: dict, title: str, desp: str) -> str | None:
             timeout=_TIMEOUT,
         )
         # 钉钉业务错误（errcode!=0，如 invalid token）不抛 HTTPError，必须显式检查
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response, field="errcode"):
             return None
         return "dingtalk"
     except httpx.HTTPError:
@@ -250,12 +238,14 @@ def _qywx_app(cfg: dict, title: str, desp: str) -> str | None:
     if not corpid or not secret or not agentid:
         return None
     try:
-        token_payload = httpx.get(
+        token_response = httpx.get(
             "https://qyapi.weixin.qq.com/cgi-bin/gettoken",
             params={"corpid": corpid, "corpsecret": secret},
             timeout=_TIMEOUT,
-        ).json()
-        access_token = token_payload.get("access_token")
+        )
+        if not _http_ok(token_response, field="errcode"):
+            return None
+        access_token = token_response.json().get("access_token")
         if not access_token:
             return None
         response = httpx.post(
@@ -270,7 +260,7 @@ def _qywx_app(cfg: dict, title: str, desp: str) -> str | None:
             timeout=_TIMEOUT,
         )
         # 发送结果 errcode=0 才算成功
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response, field="errcode"):
             return None
         return "qywx_app"
     except httpx.HTTPError:
@@ -287,7 +277,7 @@ def _qywx_bot(cfg: dict, title: str, desp: str) -> str | None:
             json={"msgtype": "text", "text": {"content": f"{title}\n{desp}"}},
             timeout=_TIMEOUT,
         )
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response, field="errcode"):
             return None
         return "qywx_bot"
     except httpx.HTTPError:
@@ -300,7 +290,7 @@ def _igot(cfg: dict, title: str, desp: str) -> str | None:
         return None
     try:
         response = httpx.post(f"https://push.hellyw.com/{key}", json={"title": title, "content": desp}, timeout=_TIMEOUT)
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response):
             return None
         return "igot"
     except httpx.HTTPError:
@@ -338,7 +328,7 @@ def _qmsg(cfg: dict, title: str, desp: str) -> str | None:
             timeout=_TIMEOUT,
         )
         # qmsg 返回 {"success": true} 或 {"success": false, ...}
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response, field="success"):
             return None
         return "qmsg"
     except httpx.HTTPError:
@@ -385,8 +375,7 @@ def _gotify(cfg: dict, title: str, desp: str) -> str | None:
             json={"title": title, "message": desp},
             timeout=_TIMEOUT,
         )
-        # gotify 认证失败返回 4xx；2xx 即确认入队
-        if not _http_ok(response, ok_codes=(0,)):
+        if not _http_ok(response, field="id"):
             return None
         return "gotify"
     except httpx.HTTPError:
@@ -411,12 +400,7 @@ def _feishu(cfg: dict, title: str, desp: str) -> str | None:
             payload["timestamp"] = timestamp
             payload["sign"] = sign
         response = httpx.post(webhook, json=payload, timeout=_TIMEOUT)
-        # 飞书业务错误不抛 HTTPError（code != 0），须检查返回体，避免静默假成功
-        try:
-            code = (response.json() or {}).get("code")
-        except ValueError:
-            code = None
-        if response.status_code >= 400 or (code is not None and code != 0):
+        if not _http_ok(response):
             return None
         return "feishu"
     except httpx.HTTPError:

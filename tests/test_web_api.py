@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from web.app import app
@@ -285,6 +286,28 @@ def test_check_prize_job_requires_login() -> None:
 
 
 # ---------- /api/jobs params 强类型（P2 #26：JobRequest.params 按 action 校验） ----------
+
+
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+@pytest.mark.parametrize("legacy", [{"dry_run": True}, {"dry_run": "true"}, {"dryRun": True}])
+def test_participation_never_silently_executes_a_preview(isolated_home, action, legacy):
+    from web.actions import run_action
+    from web.api_errors import AppError
+
+    params = {"dynamic_id": "123456789012345678", **legacy}
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True}),
+        patch("web.api_errors.is_llm_ready", return_value=True),
+        patch("web.app.resolve_effective_uid", return_value=42),
+        patch("web.app.runner.try_start", return_value=1) as start,
+    ):
+        resp = client.post("/api/jobs", json={"action": action, "params": params})
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert "预演" in resp.json()["error"]["message"]
+    start.assert_not_called()
+    with pytest.raises(AppError, match="预演"):
+        run_action(action, params)
 
 
 def test_clear_follows_rejects_invalid_max_days() -> None:

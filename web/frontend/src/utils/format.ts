@@ -75,7 +75,7 @@ export function formatToastDetail(job: JobStatus | null) {
 export interface LastParticipation {
   status?: string;
   message?: string;
-  actions?: Array<{ action?: string; ok?: boolean }>;
+  actions?: Array<{ action?: string; ok?: boolean; extra?: { outcome_unknown?: boolean } }>;
 }
 
 export function formatLastParticipation(last: LastParticipation | null | undefined) {
@@ -84,6 +84,9 @@ export function formatLastParticipation(last: LastParticipation | null | undefin
   const message = last.message || "";
   if (status === "joined") return message || "参与成功";
   if (status === "failed") {
+    if (last.actions?.some((step) => step.extra?.outcome_unknown)) {
+      return "操作结果待核实，请先到 B 站确认";
+    }
     const failed = (last.actions || []).filter((item) => item && item.ok === false);
     if (failed.length) {
       const labels = failed.map((item) => ACTION_LABELS[item.action as keyof typeof ACTION_LABELS] || item.action).join("、");
