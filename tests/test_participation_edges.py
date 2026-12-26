@@ -34,7 +34,7 @@ class Platform:
         self.favorite = True
         self.like = True
         self.notice = {"lottery_id": 1, "reposted": False}
-        self.replies = {"code": 0, "data": {"replies": []}}
+        self.replies = {"code": 0, "data": {"replies": [], "cursor": {"is_end": True}}}
         self.repost = {"code": 0, "data": {"dynamic_id_str": FORWARD}}
         self.comment = {"code": 0}
         self.reserve = {"rid": 10, "button": {"status": 1}}
@@ -154,6 +154,11 @@ def test_partition_only_receives_new_follows(platform, kind, code, moved):
     ("notice", {}, "repost"),
     ("replies", RuntimeError("读取失败"), "comment"),
     ("replies", {"code": 0, "data": {}}, "comment"),
+    ("replies", {"code": 0, "data": {"replies": [], "cursor": {"is_end": False}}}, "comment"),
+    ("replies", {"code": 0, "data": {"replies": [], "cursor": {"next": 1, "is_end": False}}}, "comment"),
+    ("replies", {"code": 0, "data": {"replies": [None], "cursor": {"is_end": True}}}, "comment"),
+    ("replies", {"code": 0, "data": {"replies": [], "cursor": {"all_count": False}}}, "comment"),
+    ("replies", {"code": 0, "data": {"replies": [], "cursor": {"all_count": 23}}}, "comment"),
     ("replies", {"code": -1}, "comment"),
 ])
 def test_unknown_status_blocks_only_the_affected_step(platform, field, value, name):
@@ -163,6 +168,43 @@ def test_unknown_status_blocks_only_the_affected_step(platform, field, value, na
     assert result.status == "failed"
     assert [a.action for a in result.actions if not a.ok and a.extra["state_unknown"]] == [name]
     assert ("repost" if name == "comment" else "comment") in platform.writes
+
+
+@pytest.mark.parametrize("author, expected", [(42, True), (99, False)])
+def test_comment_probe_follows_cursor_before_deciding(platform, author, expected):
+    pages = []
+
+    def request(url, *, params, **kwargs):
+        assert url == actions.REPLY_MAIN_URL
+        pages.append(params["next"])
+        if params["next"] == 0:
+            return {"code": 0, "data": {"replies": [], "cursor": {"is_end": False, "next": 7}}}
+        reply = {"member": {"mid": author}, "content": {"message": "测试"}}
+        return {"code": 0, "data": {"replies": [reply], "cursor": {"is_end": True}}}
+
+    platform.request_json = request
+    assert actions.has_comment(platform, rid=SOURCE, comment_type=17, action_text="测试", referer="") is expected
+    assert pages == [0, 7]
+
+
+@pytest.mark.parametrize("item", [None, {}, {"type": "DYNAMIC_TYPE_FORWARD", "orig": None}])
+def test_malformed_space_feed_is_not_proof_of_no_repost(platform, item):
+    platform.request_json = lambda *a, **kw: {"code": 0, "data": {"items": [item], "has_more": False}}
+    assert actions.has_reposted_in_space_feed(platform, dynamic_id=SOURCE) is None
+
+
+def test_malformed_favorite_blocks_only_the_favorite(platform):
+    original = platform.get_json
+
+    def get(url, *args, **kwargs):
+        if url.endswith("/opus/detail"):
+            return {"code": 0, "data": {"item": {"modules": [None]}}}
+        return original(url, *args, **kwargs)
+
+    platform.get_json = get
+    result = join(platform)
+    assert result.status == "failed" and platform.writes == ["repost", "comment"]
+    assert result.actions[2].extra["state_unknown"]
 
 
 def test_explicit_negative_flags_still_allow_writes(platform):

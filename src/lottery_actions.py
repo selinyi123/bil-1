@@ -5,7 +5,7 @@ import os
 import random
 import time
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Callable, Iterator, Literal
 
 import httpx
 
@@ -27,6 +27,8 @@ COSMO_SIMPLE_ACTION_URL = "https://api.bilibili.com/x/community/cosmo/interface/
 REPOST_URL = "https://api.vc.bilibili.com/dynamic_repost/v1/dynamic_repost/repost"
 COMMENT_URL = "https://api.bilibili.com/x/v2/reply/add"
 REPLY_MAIN_URL = "https://api.bilibili.com/x/v2/reply/main"
+REPLY_PAGE_SIZE = 20
+REPLY_FETCH_PAGES = 3
 
 FAV_CONTENT_TYPE = 24
 FOLLOWING_ATTRIBUTES = {"2", "6"}
@@ -266,13 +268,10 @@ def is_favorited(client: BilibiliClient, *, dynamic_id: str, referer: str) -> bo
         return None
     if api_code(payload) != 0:
         return None
-    item = (payload.get("data") or {}).get("item") or {}
-    for module in item.get("modules") or []:
-        if module.get("module_type") != "MODULE_TYPE_STAT":
-            continue
-        favorite = (module.get("module_stat") or {}).get("favorite") or {}
-        return _status_flag(favorite.get("status"))
-    return None
+    data = payload.get("data")
+    item = data.get("item") if isinstance(data, dict) else None
+    favorite = _extract_module_stat(item).get("favorite") if isinstance(item, dict) else None
+    return _status_flag(favorite.get("status")) if isinstance(favorite, dict) else None
 
 
 def is_reposted(client: BilibiliClient, *, dynamic_id: str, referer: str) -> bool | None:
@@ -303,15 +302,19 @@ def has_reposted_in_space_feed(client: BilibiliClient, *, dynamic_id: str) -> bo
             return None
         if api_code(payload) != 0:
             return None
-        data = payload.get("data") or {}
-        items = data.get("items")
+        data = payload.get("data")
+        items = data.get("items") if isinstance(data, dict) else None
         if not isinstance(items, list):
             return None
         for item in items:
+            if not isinstance(item, dict) or not item.get("type"):
+                return None
             if item.get("type") != "DYNAMIC_TYPE_FORWARD":
                 continue
-            orig = item.get("orig") or {}
-            if str(orig.get("id_str") or "") == target:
+            orig = item.get("orig")
+            if not isinstance(orig, dict) or not orig.get("id_str"):
+                return None
+            if str(orig["id_str"]) == target:
                 return True
         if data.get("has_more") is False:
             return False
@@ -320,6 +323,37 @@ def has_reposted_in_space_feed(client: BilibiliClient, *, dynamic_id: str) -> bo
             return None
         offset = next_offset
     return None
+
+
+def iter_reply_pages(
+    client: BilibiliClient, *, rid: str, comment_type: int, referer: str,
+    pages: int = REPLY_FETCH_PAGES, page_size: int = REPLY_PAGE_SIZE,
+) -> Iterator[dict]:
+    next_cursor = 0
+    seen = set()
+    for _ in range(max(1, pages)):
+        if next_cursor in seen:
+            return
+        seen.add(next_cursor)
+        try:
+            payload = client.request_json(
+                REPLY_MAIN_URL,
+                params={"oid": rid, "type": comment_type, "mode": 3, "next": next_cursor, "ps": page_size},
+                referer=referer,
+            )
+        except (RuntimeError, httpx.HTTPError):
+            return
+        if api_code(payload) != 0 or not isinstance(payload.get("data"), dict):
+            return
+        data = payload["data"]
+        yield data
+        cursor = data.get("cursor")
+        if not isinstance(cursor, dict) or cursor.get("is_end") is True:
+            return
+        raw = cursor.get("next")
+        if not str(raw).isdecimal() or len(str(raw)) > 20:
+            return
+        next_cursor = int(raw)
 
 
 def has_comment(
@@ -331,32 +365,34 @@ def has_comment(
     referer: str,
 ) -> bool | None:
     uid = client.login_uid
-    if not uid:
-        return None
-    try:
-        payload = client.request_json(
-            REPLY_MAIN_URL,
-            params={"oid": rid, "type": comment_type, "mode": 3, "next": 0, "ps": 20},
-            referer=referer,
-        )
-    except (RuntimeError, httpx.HTTPError):
-        return None
-    if api_code(payload) != 0:
-        return None
-    data = payload.get("data") or {}
-    replies = data.get("replies")
-    if not isinstance(replies, list):
-        return False if (data.get("cursor") or {}).get("all_count") == 0 else None
     target = action_text.strip()
-    for reply in replies:
-        member = reply.get("member") or {}
-        if str(member.get("mid")) != str(uid):
-            continue
-        content = reply.get("content") or {}
-        message = str(content.get("message") or "")
-        if target and target in message:
-            return True
-    return False
+    if not uid or not target:
+        return None
+    for data in iter_reply_pages(client, rid=rid, comment_type=comment_type, referer=referer):
+        replies = data.get("replies")
+        cursor = data.get("cursor") or {}
+        if not isinstance(cursor, dict):
+            return None
+        count = cursor.get("all_count")
+        if (replies is None or replies == []) and type(count) is int and count == 0:
+            return False
+        if not isinstance(replies, list):
+            return None
+        for reply in replies:
+            member = reply.get("member") if isinstance(reply, dict) else None
+            if not isinstance(member, dict) or not member.get("mid"):
+                return None
+            if str(member["mid"]) != str(uid):
+                continue
+            content = reply.get("content")
+            if not isinstance(content, dict) or not isinstance(content.get("message"), str):
+                return None
+            if target in content["message"]:
+                return True
+        if cursor.get("is_end") is True:
+            return False
+    # 未翻到末页、游标重复或中间读取失败，都不能据此再发一条评论。
+    return None
 
 
 def like_dynamic(client: BilibiliClient, *, dynamic_id: str, csrf: str, referer: str) -> ActionResult:
