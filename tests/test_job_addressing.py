@@ -41,6 +41,22 @@ def test_start_and_fetch_remain_bound_after_next_start(isolated_home, monkeypatc
     assert client.get("/api/jobs/99999999999999999999999999").status_code == 400
 
 
+def test_recovery_cannot_interrupt_another_writer(isolated_home):
+    from src.job_store import get_job
+    from src.writer_lock import writer_lock
+    from web.job_runner import JobRunner
+
+    other = JobRunner()
+    with writer_lock(owner="web:live"):
+        job_id = insert_running_job(action="refresh_status", label="刷新", source="ui", params={})
+        other.recover_on_startup()
+        assert get_job(job_id)["state"] == "running"
+        assert not other.is_running()
+    other.recover_on_startup()
+    assert get_job(job_id)["state"] == "interrupted"
+    assert other.get_status().id == job_id
+
+
 def test_cancel_and_qr_are_bound_to_running_login(isolated_home, monkeypatch):
     current = JobStatus(id=22, action="login", state="running")
     monkeypatch.setattr(runner, "_status", current)

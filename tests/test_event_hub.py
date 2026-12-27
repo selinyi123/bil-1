@@ -21,6 +21,31 @@ def test_publish_broadcasts_to_subscribers() -> None:
     hub.unsubscribe(b)
 
 
+def test_overflow_preserves_terminal_order_and_drops_noise_first(caplog) -> None:
+    hub = EventHub(queue_maxsize=2)
+    sub = hub.subscribe()
+    for jid in (1, 2):
+        hub.publish("job.terminal", {"id": jid})
+    hub.publish("job.log", {"chunk": "late"})
+    assert [sub.queue.get_nowait().data["id"] for _ in range(2)] == [1, 2]
+    for jid in (3, 4, 5):
+        hub.publish("job.terminal", {"id": jid})
+    assert [sub.queue.get_nowait().data["id"] for _ in range(2)] == [4, 5]
+    assert "seq=" in caplog.text
+    hub.unsubscribe(sub)
+
+
+def test_overflow_never_moves_old_progress_after_a_terminal() -> None:
+    hub = EventHub(queue_maxsize=3)
+    sub = hub.subscribe()
+    hub.publish("job.progress", {"id": 1})
+    hub.publish("job.progress", {"id": 1})
+    hub.publish("job.terminal", {"id": 1})
+    hub.publish("job.created", {"id": 2})
+    assert [sub.queue.get_nowait().seq for _ in range(3)] == [2, 3, 4]
+    hub.unsubscribe(sub)
+
+
 def test_overflow_keeps_terminal() -> None:
     hub = EventHub(queue_maxsize=8)
     sub = hub.subscribe()

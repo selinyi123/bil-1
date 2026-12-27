@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 
 from fastapi.testclient import TestClient
@@ -21,26 +22,51 @@ def test_format_sse_is_single_line_data() -> None:
 
 
 def test_iter_sse_frames_emits_snapshots_then_events() -> None:
+    asyncio.run(_exercise_frames())
+
+
+async def _exercise_frames() -> None:
     hub = event_hub
     hub.reset_for_tests()
+
+    def snapshot():
+        hub.publish("job.terminal", {"id": 1, "state": "success"})
+        return {"id": 1, "state": "running"}
+
     frames = iter_sse_frames(
         hub=hub,
-        job_snapshot={"id": 1, "state": "idle"},
-        auto_snapshot={"state": "idle", "logs": []},
+        job_snapshot=snapshot,
+        auto_snapshot=lambda: {"state": "idle", "logs": []},
         heartbeat_interval_sec=3600,
     )
-    first = next(frames).decode("utf-8")
-    second = next(frames).decode("utf-8")
+    first = (await anext(frames)).decode("utf-8")
+    second = (await anext(frames)).decode("utf-8")
     assert "event: job.snapshot" in first
     assert "event: auto.snapshot" in second
+    assert b"job.terminal" in await asyncio.wait_for(anext(frames), timeout=1)
 
     def _publish_soon() -> None:
         hub.publish("job.created", {"id": 2, "action": "login", "source": "ui", "label": "扫码登录"})
 
     threading.Timer(0.05, _publish_soon).start()
-    third = next(frames).decode("utf-8")
+    third = (await asyncio.wait_for(anext(frames), timeout=1)).decode("utf-8")
     assert "event: job.created" in third
-    frames.close()
+    await frames.aclose()
+    assert not hub._subs
+
+
+def test_sse_idle_heartbeat_and_cancel_release_subscriber() -> None:
+    async def check():
+        event_hub.reset_for_tests()
+        frames = iter_sse_frames(heartbeat_interval_sec=0.05)
+        assert b"heartbeat" in await asyncio.wait_for(anext(frames), 1)
+        pending = asyncio.create_task(anext(frames))
+        await asyncio.sleep(0)
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        assert not event_hub._subs
+
+    asyncio.run(check())
 
 
 def test_api_events_content_type() -> None:

@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-import queue
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from starlette.responses import StreamingResponse
 
-from web.event_hub import EventHub, HubEvent, Subscriber, event_hub
+from web.event_hub import EventHub, event_hub
 
 HEARTBEAT_INTERVAL_SEC = 15.0
-QUEUE_GET_TIMEOUT_SEC = 1.0
+Snapshot = Callable[[], dict[str, Any]]
 
 
 def format_sse(event: str, data: dict[str, Any], *, event_id: int | None = None) -> bytes:
@@ -36,36 +36,40 @@ def _trim_auto_logs(status: dict[str, Any], *, limit: int = 30) -> dict[str, Any
     return out
 
 
-def iter_sse_frames(
+async def iter_sse_frames(
     *,
     hub: EventHub | None = None,
-    job_snapshot: dict[str, Any] | None = None,
-    auto_snapshot: dict[str, Any] | None = None,
+    job_snapshot: Snapshot | None = None,
+    auto_snapshot: Snapshot | None = None,
     heartbeat_interval_sec: float = HEARTBEAT_INTERVAL_SEC,
-) -> Iterator[bytes]:
+) -> AsyncIterator[bytes]:
     bus = hub or event_hub
-    sub: Subscriber = bus.subscribe()
+    # 先订阅再取快照，建连期间的终态也能送达。
+    sub = bus.subscribe()
     last_heartbeat = time.monotonic()
     try:
         if job_snapshot is not None:
-            frame = dict(job_snapshot)
+            frame = dict(job_snapshot())
             frame.setdefault("ts", int(time.time()))
             yield format_sse("job.snapshot", frame, event_id=frame.get("seq"))
         if auto_snapshot is not None:
-            frame = _trim_auto_logs(auto_snapshot)
+            frame = _trim_auto_logs(auto_snapshot())
             frame.setdefault("ts", int(time.time()))
             yield format_sse("auto.snapshot", frame, event_id=frame.get("seq"))
         while True:
             if sub.closed:
                 break
             now = time.monotonic()
-            if now - last_heartbeat >= heartbeat_interval_sec:
+            remaining = last_heartbeat + heartbeat_interval_sec - now
+            if remaining <= 0:
                 hb = {"ts": int(time.time())}
                 yield format_sse("heartbeat", hb)
                 last_heartbeat = now
+                continue
             try:
-                item: HubEvent | None = sub.queue.get(timeout=QUEUE_GET_TIMEOUT_SEC)
-            except queue.Empty:
+                async with asyncio.timeout(remaining):
+                    item = await sub.receive()
+            except TimeoutError:
                 continue
             if item is None or sub.closed:
                 break
@@ -76,8 +80,8 @@ def iter_sse_frames(
 
 def sse_response(
     *,
-    job_snapshot: dict[str, Any] | None = None,
-    auto_snapshot: dict[str, Any] | None = None,
+    job_snapshot: Snapshot | None = None,
+    auto_snapshot: Snapshot | None = None,
     hub: EventHub | None = None,
 ) -> StreamingResponse:
     generator = iter_sse_frames(

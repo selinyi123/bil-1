@@ -214,6 +214,28 @@ def test_load_watch_sync_dict_fallback_users_failed_type(isolated_home: Path) ->
     assert payload["users_total"] == 1
 
 
+def test_engine_resolves_only_on_new_home(isolated_home, monkeypatch) -> None:
+    from src.db.engine import get_engine
+
+    first = get_engine()
+    original = Path.resolve
+    calls = []
+
+    def counted(path, *args, **kwargs):
+        if path.name == "binggo.db":
+            calls.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", counted)
+    assert get_engine() is first
+    assert not calls
+    other = isolated_home / "other"
+    monkeypatch.setattr("src.app_paths.user_home", lambda: other)
+    second = get_engine()
+    assert second is not first and Path(second.url.database).is_relative_to(other)
+    assert calls == [other / "data" / "binggo.db"]
+
+
 def test_get_engine_thread_safe_singleton(isolated_home: Path) -> None:
     """#32：get_engine 全局 singleton 并发首次创建时返回同一实例、无竞态。"""
     import threading

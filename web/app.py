@@ -505,8 +505,8 @@ def api_events():
     from web.sse import sse_response
 
     return sse_response(
-        job_snapshot=runner.get_status().to_dict(),
-        auto_snapshot=auto_scheduler.get_status(),
+        job_snapshot=lambda: _job_snapshot(None),
+        auto_snapshot=auto_scheduler.get_status,
     )
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import queue
 import threading
 import time
@@ -52,10 +53,38 @@ class Subscriber:
         self.queue: queue.Queue[HubEvent | None] = queue.Queue(maxsize=maxsize)
         self.closed = False
         self._lock = threading.Lock()
+        self._waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+
+    async def receive(self) -> HubEvent | None:
+        """空闲时只注册一次唤醒，避免每个 SSE 连接常驻一个工作线程。"""
+        with self._lock:
+            if self.closed:
+                return None
+            if not self.queue.empty():
+                return self.queue.get_nowait()
+            ready = asyncio.Event()
+            self._waiter = asyncio.get_running_loop(), ready
+        try:
+            await ready.wait()
+            with self._lock:
+                return None if self.closed else self.queue.get_nowait()
+        finally:
+            with self._lock:
+                self._waiter = None
+
+    def _wake_locked(self) -> None:
+        if self._waiter is not None:
+            loop, ready = self._waiter
+            self._waiter = None
+            try:
+                loop.call_soon_threadsafe(ready.set)
+            except RuntimeError:
+                self.closed = True
 
     def close(self) -> None:
         with self._lock:
             self.closed = True
+            self._wake_locked()
             try:
                 self.queue.put_nowait(None)
             except queue.Full:
@@ -73,7 +102,7 @@ class EventHub:
         self._lock = threading.Lock()
         self._subs: list[Subscriber] = []
         self._seq = 0
-        self._queue_maxsize = queue_maxsize
+        self._queue_maxsize = max(1, int(queue_maxsize))
         self._max_subscribers = max(1, int(max_subscribers))
 
     def reset_for_tests(self) -> None:
@@ -107,102 +136,38 @@ class EventHub:
             payload.setdefault("ts", int(time.time()))
             payload["seq"] = seq
             hub_event = HubEvent(seq=seq, event=event, data=payload)
-            subs = list(self._subs)
-        for sub in subs:
-            self._enqueue(sub, hub_event)
+            # 序号分配与入队保持同一顺序，多线程发布也不会反转。
+            for sub in self._subs:
+                self._enqueue(sub, hub_event)
         return seq
 
-    def _enqueue(self, sub: Subscriber, hub_event: HubEvent) -> None:
+    def _enqueue(self, sub: Subscriber, incoming: HubEvent) -> None:
         with sub._lock:
             if sub.closed:
                 return
             try:
-                sub.queue.put_nowait(hub_event)
-                return
+                sub.queue.put_nowait(incoming)
             except queue.Full:
-                pass
-            self._make_room_locked(sub, hub_event)
-            if sub.closed:
-                return
-            try:
-                sub.queue.put_nowait(hub_event)
-            except queue.Full:
-                if _is_protected(hub_event.event, hub_event.data):
-                    logger.warning(
-                        "事件队列仍满，丢弃 protected 失败 event=%s seq=%s",
-                        hub_event.event,
-                        hub_event.seq,
-                    )
+                self._replace_oldest_locked(sub, incoming)
+            sub._wake_locked()
 
-    def _make_room_locked(self, sub: Subscriber, incoming: HubEvent) -> None:
-        """丢最旧可丢事件；尽量保留 terminal / fatal snapshot / 最新 auto.log。
-
-        调用方须已持有 sub._lock。
-        """
-        buffered: list[HubEvent] = []
-        saw_close = False
-        while True:
-            try:
-                item = sub.queue.get_nowait()
-            except queue.Empty:
-                break
-            if item is None:
-                saw_close = True
-                continue
-            buffered.append(item)
-
-        if saw_close:
-            sub.closed = True
-
-        protected: list[HubEvent] = []
-        droppable: list[HubEvent] = []
-        last_auto_log: HubEvent | None = None
-        for item in buffered:
-            if item.event == "auto.log":
-                last_auto_log = item
-                continue
-            if _is_protected(item.event, item.data):
-                protected.append(item)
-            elif _is_droppable(item.event):
-                droppable.append(item)
+    def _replace_oldest_locked(self, sub: Subscriber, incoming: HubEvent) -> None:
+        items = [sub.queue.get_nowait() for _ in range(self._queue_maxsize)]
+        items.append(incoming)
+        latest_log = next((item for item in reversed(items) if item.event == "auto.log"), None)
+        # 连同新事件一起比较，只删除一项，保留原顺序和最近一次调度日志。
+        drop = next((i for i, item in enumerate(items)
+                     if item is not latest_log and _is_droppable(item.event)
+                     and not _is_protected(item.event, item.data)), None)
+        if drop is None:
+            if latest_log is not None:
+                drop = items.index(latest_log)
             else:
-                protected.append(item)
-
-        keep = list(protected)
-        if last_auto_log is not None:
-            keep.append(last_auto_log)
-
-        # 为 incoming 预留 1 格；若仍有空位，从旧到新回填较新的 droppable
-        reserve = 0 if sub.closed else 1
-        room = max(0, self._queue_maxsize - len(keep) - reserve)
-        if room > 0 and droppable:
-            keep.extend(droppable[-room:])
-
-        if (
-            not sub.closed
-            and not _is_protected(incoming.event, incoming.data)
-            and len(keep) >= self._queue_maxsize
-        ):
-            keep = [
-                item
-                for item in keep
-                if _is_protected(item.event, item.data) or item.event == "auto.log"
-            ]
-            if last_auto_log is not None and last_auto_log not in keep:
-                keep.append(last_auto_log)
-
-        limit = self._queue_maxsize - reserve
-        for item in keep[: max(0, limit)]:
-            try:
-                sub.queue.put_nowait(item)
-            except queue.Full:
-                break
-
-        if sub.closed:
-            try:
-                sub.queue.put_nowait(None)
-            except queue.Full:
-                pass
+                drop = 0
+                logger.warning("SSE 队列已全是关键事件，淘汰最旧项 seq=%s", items[0].seq)
+        del items[drop]
+        for item in items:
+            sub.queue.put_nowait(item)
 
 
 event_hub = EventHub()

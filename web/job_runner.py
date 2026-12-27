@@ -15,7 +15,7 @@ from src.account_context import (
 )
 from src.bilibili_auth import resolve_effective_uid
 from src.bilibili_login import LoginCancelledError
-from src.writer_lock import WriterLock
+from src.writer_lock import WriterLock, WriterLockBusy, writer_lock
 from src.job_store import (
     finish_job,
     get_job,
@@ -218,17 +218,18 @@ class JobRunner:
     def recover_on_startup(self) -> None:
         """启动时：残留 running → interrupted；清理过期历史；加载最近快照。"""
         try:
-            marked = mark_interrupted_running()
-            pruned = prune_old_jobs()
+            with writer_lock(owner="web:recovery"):
+                marked = mark_interrupted_running()
+                pruned = prune_old_jobs()
+                latest = get_latest_job()
             if marked or pruned:
                 logger.info("任务恢复：interrupted=%s pruned=%s", marked, pruned)
+        except WriterLockBusy:
+            logger.info("其他写任务正在运行，暂不接管其任务记录")
+            return
         except Exception:
-            logger.exception("任务恢复写库失败")
-        latest = None
-        try:
-            latest = get_latest_job()
-        except Exception:
-            logger.exception("读取最近任务失败")
+            logger.exception("任务恢复失败")
+            return
         with self._lock:
             if self._status.state == "running" and self._status.id is not None:
                 # 已有进行中任务（极端：recover 被重复调用）则不覆盖
@@ -316,6 +317,10 @@ class JobRunner:
             self._capture_uid = capture_uid
 
         try:
+            # 上次启动时写者锁可能被占用。现在已持锁，新任务尚未入库。
+            if not self._recovered:
+                mark_interrupted_running()
+                self._recovered = True
             job_id = insert_running_job(
                 action=action,
                 label=label,
