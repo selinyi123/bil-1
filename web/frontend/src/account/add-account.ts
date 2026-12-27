@@ -1,29 +1,12 @@
 import { sidebarLoginBtn } from "../dom";
-import { renderAccountPool } from "../extra/index";
 import { startJob } from "../jobs/index";
 import { showToast } from "../shell/toast";
-
-let settleTimer: number | null = null;
 
 function syncAddAccountButton(button: HTMLButtonElement): void {
   // sidebar-login 仅在未登录时显示；复用其真实渲染状态，避免再维护一份 auth 状态。
   const loggedIn = Boolean(sidebarLoginBtn?.hidden);
   button.hidden = !loggedIn;
   button.disabled = document.body.classList.contains("job-running");
-}
-
-function refreshPoolAfterLoginSettles(): void {
-  if (settleTimer) window.clearInterval(settleTimer);
-  let ticks = 0;
-  settleTimer = window.setInterval(() => {
-    ticks += 1;
-    if (document.body.classList.contains("job-running") && ticks < 240) return;
-    if (settleTimer) {
-      window.clearInterval(settleTimer);
-      settleTimer = null;
-    }
-    renderAccountPool().catch(() => {});
-  }, 1000);
 }
 
 /**
@@ -58,10 +41,10 @@ export function bindAddAccount(): void {
     button.disabled = true;
     try {
       await startJob("login", {});
-      refreshPoolAfterLoginSettles();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       showToast(message || "添加账号失败", "error");
+    } finally {
       syncAddAccountButton(button);
     }
   });

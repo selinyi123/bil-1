@@ -15,6 +15,7 @@ import { dismissRunningToasts, showToast } from "../shell/toast";
 import { formatJobProgressDisplay, formatProgressDetail, formatProgressTitle, formatToastDetail } from "../utils/format";
 import { clearActionButtonLoading, flashActivityRows, flashSourceRow, prefersReducedMotion, pulseWatchSyncCard, setButtonLoading, setSourceRowUpdating } from "../utils/motion";
 import { syncSourceControls } from "../sources/settings";
+import { renderAccountPool } from "../extra/index";
 import { escapeHtml, sanitizeUserText, truncateText } from "../utils/text";
 import { loadWatchUsers } from "../watch/index";
 
@@ -1258,7 +1259,10 @@ export async function handleJobCompletion(job: JobStatus) {
   }
 
   const finishedDynamicIds = collectFinishedDynamicIds(job);
-  if (job.action === "login" && job.state === "success") invalidateAccount();
+  if (job.action === "login" && job.state === "success") {
+    invalidateAccount();
+    void renderAccountPool();
+  }
   try {
     const accountChanged = job.source === "ui" && job.account_uid && job.account_uid !== String(state.account?.mid);
     if (!job.action?.startsWith("refresh_") || accountChanged || job.error_kind === "identity") {

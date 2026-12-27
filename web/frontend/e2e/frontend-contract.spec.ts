@@ -65,6 +65,12 @@ test.describe("Frontend contract safety", () => {
     await expect.poll(() => requestBody).toMatchObject({
       action: "clear_follows", params: { white_list: "123,456", dry_run: true },
     });
+    await panel.locator("#cleanup-delete-dynamic").uncheck();
+    await expect(panel.locator("#cleanup-max-days")).toBeDisabled();
+    await expect(panel.locator("#cleanup-partition-name")).toBeVisible();
+    await expect(panel.locator("[data-cleanup-scope]")).toContainText("只清理临时关注");
+    await panel.locator("#cleanup-delete-dynamic").check();
+    await expect(panel.locator("#cleanup-max-days")).toBeEnabled();
   });
 
   test("notify config GET failure disables save instead of treating it as empty config", async ({ page, request }) => {

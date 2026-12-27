@@ -643,35 +643,40 @@ function buildToolsPanel(): HTMLDivElement {
   const tools = document.createElement("div");
   tools.className = "panel extra-tools-panel";
   tools.innerHTML = `
-    <div class="settings-panel-head">
-      <div class="settings-panel-intro">
-        <h2 class="section-title">任务工具</h2>
-        <p class="section-desc">中奖深检与清理工具。清理包含两个独立范围：超期转发删除，以及关注分区批量取关；时间阈值只影响动态删除。</p>
-      </div>
-    </div>
+    <h2 class="section-title">任务工具</h2>
     <div class="extra-tools-body">
-      <div class="extra-form-grid">
-        <label class="extra-form-check"><input type="checkbox" id="check-prize-push" checked> 中奖深检命中后推送通知<span class="extra-form-note">（仅手动执行；定时调度的深检命中后一律推送）</span></label>
-        <div class="extra-form-field">
-          <label for="cleanup-max-days">转发动态超期阈值（天）</label>
-          <input type="number" id="cleanup-max-days" min="1" max="365" step="1" value="30">
+      <section aria-labelledby="prize-heading">
+        <h3 id="prize-heading">检查中奖消息</h3>
+        <p class="caption">扫描 @、回复和私信，按照设置中的关键词查找中奖提醒。</p>
+        <label class="extra-form-check"><input type="checkbox" id="check-prize-push" checked> 本次命中后推送通知</label>
+        <p class="caption">此选项只影响手动检查。定时深检命中后会尝试推送。</p>
+        <div class="action-row">
+          <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="check_prize">中奖深检</button>
         </div>
-        <label class="extra-form-check"><input type="checkbox" id="cleanup-delete-dynamic" checked> 删除 Binggo 确认归属的超期转发动态</label>
-        <div class="extra-form-field">
-          <label for="cleanup-partition-name">批量取关分区</label>
-          <input type="text" id="cleanup-partition-name" value="抽奖临时关注" readonly>
+      </section>
+      <section aria-labelledby="cleanup-heading">
+        <h3 id="cleanup-heading">清理临时关注与转发</h3>
+        <p class="caption">只处理 Binggo 创建且归属明确的记录。手动关注、原创动态和白名单内的用户都会保留。</p>
+        <div class="extra-form-grid">
+          <div class="extra-form-field">
+            <label for="cleanup-partition-name">批量取关分区</label>
+            <input type="text" id="cleanup-partition-name" value="抽奖临时关注" readonly>
+          </div>
+          <div class="extra-form-field">
+            <label for="cleanup-whitelist">白名单 UID（逗号分隔）</label>
+            <input type="text" id="cleanup-whitelist" inputmode="numeric" placeholder="123456,789012">
+          </div>
         </div>
-        <div class="extra-form-field">
-          <label for="cleanup-whitelist">白名单 UID（逗号分隔）</label>
-          <input type="text" id="cleanup-whitelist" inputmode="numeric" placeholder="123456,789012">
+        <div class="cleanup-range">
+          <label class="extra-form-check"><input type="checkbox" id="cleanup-delete-dynamic" checked> 同时删除超期转发</label>
+          <label for="cleanup-max-days">超过 <input type="number" id="cleanup-max-days" min="1" max="365" step="1" value="30"> 天</label>
         </div>
-      </div>
-      <p class="extra-form-hint">关闭动态删除后，仍会清理 Binggo 新增并移入该分区的关注。白名单同时保护转发和关注。手动关注及缺少归属记录的旧关注会保留。建议先预演并核对数量。</p>
-      <div class="action-row">
-        <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="check_prize" title="扫描 @/回复/私信；是否推送由上方勾选项决定">中奖深检</button>
-        <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="clear_dry" title="预演清理，不真正删除或取关">清理（预演）</button>
-        <button type="button" class="btn btn-ghost btn-pill" data-extra-tool="clear_run" title="按当前范围真实执行清理（有二次确认）">清理（执行）</button>
-      </div>
+        <p class="caption" role="status" data-cleanup-scope>天数仅适用于转发，分区内的临时关注不限天数。请先预演并核对数量。</p>
+        <div class="action-row">
+          <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="clear_dry" title="预演清理，不真正删除或取关">清理预演</button>
+          <button type="button" class="btn btn-ghost btn-pill" data-extra-tool="clear_run" title="确认范围后执行清理">执行清理…</button>
+        </div>
+      </section>
     </div>`;
   return tools;
 }
@@ -682,8 +687,8 @@ function syncCleanupPartitionLabel(): void {
 }
 
 function readCleanupParams(dryRun: boolean): Record<string, unknown> {
-  const maxDaysInput = document.getElementById("cleanup-max-days") as HTMLInputElement | null;
-  const maxDays = Number(maxDaysInput?.value || 30);
+  const removePosts = document.querySelector<HTMLInputElement>("#cleanup-delete-dynamic")!.checked;
+  const maxDays = removePosts ? Number(document.querySelector<HTMLInputElement>("#cleanup-max-days")!.value) : 30;
   if (!Number.isInteger(maxDays) || maxDays < 1 || maxDays > 365) {
     throw new Error("清理天数必须是 1～365 的整数");
   }
@@ -698,13 +703,21 @@ function readCleanupParams(dryRun: boolean): Record<string, unknown> {
   return {
     dry_run: dryRun,
     max_days: maxDays,
-    delete_dynamic: (document.getElementById("cleanup-delete-dynamic") as HTMLInputElement | null)?.checked ?? true,
+    delete_dynamic: removePosts,
     white_list: whitelistParts.join(","),
   };
 }
 
 function bindToolsPanel(tools: HTMLDivElement): void {
   syncCleanupPartitionLabel();
+  const removePosts = tools.querySelector<HTMLInputElement>("#cleanup-delete-dynamic")!;
+  const days = tools.querySelector<HTMLInputElement>("#cleanup-max-days")!;
+  const scope = tools.querySelector<HTMLElement>("[data-cleanup-scope]")!;
+  const fullScope = scope.textContent;
+  removePosts.addEventListener("change", () => {
+    days.disabled = !removePosts.checked;
+    scope.textContent = removePosts.checked ? fullScope : "只清理临时关注，不删除转发。请先预演并核对数量。";
+  });
   tools.querySelectorAll<HTMLButtonElement>("[data-extra-tool]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tool = btn.dataset.extraTool;
@@ -778,20 +791,35 @@ function buildLogsPanel(): HTMLDivElement {
     <div class="settings-panel-head">
       <div class="settings-panel-intro">
         <h2 class="section-title">运行日志</h2>
-        <p class="section-desc">查看最近任务运行日志（支持按 job_id 过滤），便于排查失败原因。</p>
+        <p class="section-desc">输入最近任务中的编号可查看该任务的日志，留空查看全部任务。</p>
       </div>
     </div>
     <div class="extra-logs-body">
       <div class="extra-log-toolbar">
-        <input type="number" id="extra-log-limit" min="10" max="500" value="50" title="最多显示行数" aria-label="日志显示行数">
-        <input type="text" id="extra-log-job" placeholder="job_id（可选）" title="按任务 ID 过滤" aria-label="按任务 ID 过滤">
+        <label>最近 <input type="number" id="extra-log-limit" min="1" max="500" value="50" aria-label="日志显示行数"> 行</label>
+        <input type="text" id="extra-log-job" inputmode="numeric" placeholder="任务编号（可选）" aria-label="按任务编号过滤">
         <button type="button" class="btn btn-secondary btn-pill" data-extra-log="refresh">刷新日志</button>
         <span class="extra-log-meta" data-extra-log-meta></span>
       </div>
       <pre class="extra-log-output" data-extra-log-output hidden></pre>
-      <p class="extra-log-empty" data-extra-log-empty>尚未加载日志，点击「刷新日志」。</p>
+      <p class="extra-log-empty" role="status" data-extra-log-empty>点击「刷新日志」读取本机记录。</p>
     </div>`;
   return logs;
+}
+
+interface LogRecord {
+  ts?: string;
+  level?: string;
+  logger?: string;
+  job_id?: number | string;
+  msg?: string;
+}
+
+function logLine(entry: LogRecord): string {
+  const date = new Date(entry.ts || "");
+  const time = isNaN(date.getTime()) ? "" : date.toLocaleString("zh-CN", { hour12: false });
+  return [time, entry.level, entry.job_id ? "#" + entry.job_id : "", entry.logger, entry.msg]
+    .filter(Boolean).join("  ");
 }
 
 function bindLogsPanel(logs: HTMLDivElement): void {
@@ -804,18 +832,18 @@ function bindLogsPanel(logs: HTMLDivElement): void {
       refreshBtn,
       async () => {
         try {
-          const limitEl = document.getElementById("extra-log-limit") as HTMLInputElement | null;
-          const jobEl = document.getElementById("extra-log-job") as HTMLInputElement | null;
-          const limit = Math.min(500, Math.max(10, Number(limitEl?.value) || 50));
-          const jobRaw = (jobEl?.value ?? "").trim();
-          const jobId = jobRaw ? asInt(jobRaw) : undefined;
+          const limit = Number(logs.querySelector<HTMLInputElement>("#extra-log-limit")!.value);
+          const filter = logs.querySelector<HTMLInputElement>("#extra-log-job")!.value.trim();
+          if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new Error("行数应为 1 到 500 的整数");
+          if (filter && !/^#?[1-9]\d*$/.test(filter)) throw new Error("任务编号应为正整数");
           const params = new URLSearchParams({ limit: String(limit) });
-          if (jobId !== undefined && jobId !== null) params.set("job_id", String(jobId));
-          const data = await fetchJSON<{ count: number; lines?: string[]; files?: string[] }>(
+          if (filter) params.set("job_id", filter.replace(/^#/, ""));
+          const data = await fetchJSON<{ count: number; lines: LogRecord[] }>(
             `/api/diagnostics/logs?${params.toString()}`,
             { timeoutMs: 15000 },
           );
-          const lines = data.lines ?? [];
+          if (!Array.isArray(data?.lines)) throw new Error("日志响应不完整");
+          const lines = data.lines.map(logLine);
           if (lines.length === 0) {
             output.hidden = true;
             output.textContent = "";
@@ -826,7 +854,8 @@ function bindLogsPanel(logs: HTMLDivElement): void {
             empty.hidden = true;
             output.hidden = false;
             output.textContent = lines.join("\n");
-            meta.textContent = `共 ${data.count} 行（${lines.length} 行已显示）`;
+            meta.textContent = `已显示 ${lines.length} 行`;
+            output.scrollTop = output.scrollHeight;
           }
         } catch (error) {
           output.hidden = true;

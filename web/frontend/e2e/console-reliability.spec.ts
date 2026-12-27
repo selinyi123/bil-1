@@ -136,6 +136,22 @@ test("dismissed QR login only cancels the login displayed in this tab", async ({
   await expect(page.locator("#sidebar-login")).toBeEnabled();
 });
 
+test("an immediate login result releases add-account and updates the pool", async ({ page }) => {
+  let added = false;
+  await page.route("**/api/accounts", r => r.fulfill({ json: {
+    accounts: [{ uid: "999001", active: true }, ...(added ? [{ uid: "999002", active: false }] : [])],
+  } }));
+  await page.route("**/api/jobs", r => {
+    added = true;
+    return r.fulfill({ json: { ok: true, job: { id: 819, action: "login", state: "success", message: "扫码成功" } } });
+  });
+  await gotoOverview(page);
+  const add = page.locator("#sidebar-add-account");
+  await add.click();
+  await expect(page.locator("#account-pool-panel")).toContainText("999002");
+  await expect(add).toBeEnabled();
+});
+
 test("a temporary outage keeps verified identity but an explicit expiry clears it", async ({ page }) => {
   await gotoOverview(page);
   const profile = page.locator("#sidebar-account-card");
@@ -319,6 +335,33 @@ test("the console stays usable when the first summary fetch fails", async ({ pag
   await expect(page.locator("#stats-grid [data-stat-key=total]")).toContainText("3");
   await openActivities(page);
   await expect(page.locator("#activities-body [data-dynamic-id]").first()).toBeVisible();
+});
+
+test("log viewer renders structured entries and never broadens an invalid job filter", async ({ page }) => {
+  const queries: string[] = [];
+  await page.route("**/api/diagnostics/logs**", route => {
+    queries.push(new URL(route.request().url()).searchParams.get("job_id") || "all");
+    return route.fulfill({ json: { count: 1, lines: [{
+      ts: "2026-12-27T02:30:00Z", level: "WARNING", job_id: 943, logger: "binggo.sources",
+      msg: "没有找到新链接 <b>原文</b>", extra: { ignored: "internal-only" },
+    }] } });
+  });
+  await gotoOverview(page);
+  const filter = page.locator("#extra-log-job");
+  const output = page.locator("[data-extra-log-output]");
+  const refresh = page.locator('[data-extra-log="refresh"]');
+  await filter.fill("#943");
+  await refresh.click();
+  await expect(output).toContainText("没有找到新链接 <b>原文</b>");
+  await expect(output).toContainText("WARNING");
+  await expect(output).toContainText("#943");
+  await expect(output).not.toContainText("internal-only");
+  expect(queries).toEqual(["943"]);
+  await filter.fill("94.3");
+  await refresh.click();
+  await expect(page.locator("[data-extra-log-empty]")).toContainText("正整数");
+  await expect(output).toBeHidden();
+  expect(queries).toEqual(["943"]);
 });
 
 test("local checks show every finding in priority order, recover from bad reads and copy only on request", async ({ page }) => {
