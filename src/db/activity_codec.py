@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from src.db.json_cols import dumps_json, loads_json
@@ -103,49 +104,25 @@ def activity_dict_to_row(item: dict[str, Any], *, updated_at: int | None = None)
     )
 
 
-def row_to_activity_dict(row: ActivityRow) -> dict[str, Any]:
-    """以完整 payload_json 为底，再用升格列覆盖可变字段（避免丢嵌套；保留 JSON 原类型）。"""
-    base = loads_json(row.payload_json, default={})
-    if not isinstance(base, dict):
-        base = {}
-    item = dict(base)
-    item["dynamic_id"] = row.dynamic_id
-
-    def _overlay(key: str, value: Any, *, always: bool = False) -> None:
-        if always or value is not None:
-            item[key] = value
-        elif key not in item:
-            item[key] = value
-
-    _overlay("source_url", row.source_url)
-    _overlay("lottery_type", row.lottery_type)
-    _overlay("business_id", row.business_id)
-    # business_type 在 JSON 里常为 int；升格列为 str。优先保留 payload 原类型。
-    if "business_type" in base:
-        item["business_type"] = base["business_type"]
-        if row.business_type is not None and str(base.get("business_type")) != str(row.business_type):
-            raw = base["business_type"]
-            if isinstance(raw, int):
+def row_to_activity_dict(row: ActivityRow | Mapping[str, Any]) -> dict[str, Any]:
+    """单行与流式批量读取共用升格列覆盖规则，保留 JSON 中的嵌套字段。"""
+    values = row.model_dump() if isinstance(row, ActivityRow) else row
+    item = loads_json(values["payload_json"], default={})
+    if not isinstance(item, dict):
+        item = {}
+    for key in _PROMOTED_KEYS:
+        value = values[key]
+        if key in ("skipped", "status_classified"):
+            value = bool(value)
+        elif key == "business_type" and key in item:
+            # 升格列为 str，旧 JSON 常为 int，列值变化时尽量保留原类型。
+            if value is None or str(item[key]) == str(value):
+                continue
+            if isinstance(item[key], int):
                 try:
-                    item["business_type"] = int(row.business_type)
+                    value = int(value)
                 except (TypeError, ValueError):
-                    item["business_type"] = row.business_type
-            else:
-                item["business_type"] = row.business_type
-    else:
-        _overlay("business_type", row.business_type)
-    _overlay("draw_status", row.draw_status)
-    _overlay("lottery_time", row.lottery_time)
-    _overlay("activity_status", row.activity_status)
-    _overlay("draw_tag", row.draw_tag)
-    item["status_classified"] = bool(row.status_classified)
-    item["skipped"] = bool(row.skipped)
-    _overlay("platform_participated", row.platform_participated)
-    _overlay("reserve_reserved", row.reserve_reserved)
-    _overlay("repost_count", row.repost_count)
-    _overlay("enriched_at", row.enriched_at)
-    _overlay("status_code", row.status_code)
-    _overlay("skip_reason", row.skip_reason)
-    _overlay("lottery_detail_url", row.lottery_detail_url)
-    _overlay("user_status_source", row.user_status_source)
+                    pass
+        if value is not None or key not in item:
+            item[key] = value
     return item

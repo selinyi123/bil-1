@@ -5,7 +5,7 @@ import time
 from typing import Any
 
 from sqlalchemy import delete, func
-from sqlmodel import col, select
+from sqlmodel import select
 
 from src.db.activity_codec import activity_dict_to_row, row_to_activity_dict
 from src.db.models import ActivityRow
@@ -141,10 +141,15 @@ def derive_payload_for_read(payload: dict[str, Any], *, now: int | None = None) 
 
 def _load_payload_unlocked() -> dict[str, Any]:
     """纯读当前活动库：不 seed、不改 ended、不 upsert、不更新 updated_at。"""
+    activities = []
+    max_updated = 0
+    table = ActivityRow.__table__
     with session_scope() as session:
-        rows = session.exec(select(ActivityRow).order_by(col(ActivityRow.dynamic_id))).all()
-        max_updated = max((int(row.updated_at or 0) for row in rows), default=0)
-        activities = [row_to_activity_dict(row) for row in rows]
+        # 逐行转换，不让 ORM 身份映射和完整活动列表同时驻留内存。
+        rows = session.connection().execute(table.select().order_by(table.c.dynamic_id))
+        for row in rows.mappings():
+            max_updated = max(max_updated, int(row["updated_at"] or 0))
+            activities.append(row_to_activity_dict(row))
     payload = _empty_payload()
     payload["activities"] = activities
     payload["updated_at"] = max_updated

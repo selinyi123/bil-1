@@ -191,16 +191,18 @@ def _sort_key(item: dict, *, sort: str, order: str) -> tuple:
 def _normalize_activity(
     item: dict,
     action_map: dict[str, dict],
-    participation: ParticipationRecord | None,
-    *,
-    viewer_uid: str | None = None,
+    activity_status: str,
+    can_participate: bool,
 ) -> dict[str, Any]:
     dynamic_id = str(item.get("dynamic_id") or "")
     last_action = action_map.get(dynamic_id)
-    activity_status = _resolve_activity_status(item, participation, viewer_uid=viewer_uid)
-    can_participate = _can_participate(item, activity_status)
-    repost_count = int(item.get("repost_count") or 0)
     repost_fetched = bool(item.get("repost_fetched"))
+    try:
+        repost_count = int(item.get("repost_count"))
+    except (TypeError, ValueError, OverflowError):
+        repost_count = -1
+    if repost_count < 0:
+        repost_count, repost_fetched = 0, False
     heat_missing = not repost_fetched or (
         repost_count == 0 and not item.get("repost_zero_confirmed")
     )
@@ -346,13 +348,19 @@ def _filtered_activity_rows(
     viewer_uid = viewer_uid or participation_uid()
     action_map = _load_participation_actions(viewer_uid)
     participations = load_participations_for_uid(viewer_uid)
-    items = [item for item in (enriched.get("activities") or []) if isinstance(item, dict)]
-
     normalized: list[dict[str, Any]] = []
     draw_window_value = (draw_window or "").strip().lower()
     if draw_window_value not in {"", "soon"}:
         draw_window_value = ""
-    for item in items:
+    if draw_window_value:
+        status = None
+    for item in enriched.get("activities") or []:
+        if not isinstance(item, dict):
+            continue
+        if lottery_type and str(item.get("lottery_type") or "") != lottery_type:
+            continue
+        if draw and not status and str(item.get("draw_status") or "") != draw:
+            continue
         dynamic_id = str(item.get("dynamic_id") or "")
         participation = participations.get(dynamic_id)
         if draw_window_value and not matches_draw_window_filter(
@@ -360,20 +368,13 @@ def _filtered_activity_rows(
         ):
             continue
         activity_status = _resolve_activity_status(item, participation, viewer_uid=viewer_uid)
+        if status and activity_status != status:
+            continue
         can_participate = _can_participate(item, activity_status)
         if not _should_list_activity(item, activity_status, can_participate):
             continue
-        row = _normalize_activity(item, action_map, participation, viewer_uid=viewer_uid)
-        normalized.append(row)
+        normalized.append(_normalize_activity(item, action_map, activity_status, can_participate))
 
-    if draw_window_value:
-        status = None
-    if status:
-        normalized = [item for item in normalized if item.get("activity_status") == status]
-    if lottery_type:
-        normalized = [item for item in normalized if item.get("lottery_type") == lottery_type]
-    if draw and not status:
-        normalized = [item for item in normalized if item.get("draw_status") == draw]
     if q:
         keyword = q.strip().lower()
         if keyword:

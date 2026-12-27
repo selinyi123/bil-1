@@ -32,6 +32,23 @@ def test_overview_drills_into_the_same_visible_rows_and_keeps_imported_titles(is
     assert list_activities(q="海盐")["triple_targets"]["items"][0]["activity_title"] == "海盐饼干"
 
 
+def test_invalid_heat_does_not_hide_other_rows_or_change_a_confirmed_zero(isolated_home):
+    from src.activity_store import replace_all_activities
+    from src.db import init_db
+    from web.activity_service import list_activities
+
+    init_db()
+    base = {"lottery_type": "互动抽奖", "draw_status": "active", "repost_fetched": True, "repost_zero_confirmed": True}
+    replace_all_activities([
+        {**base, "dynamic_id": str(index), "repost_count": value}
+        for index, value in enumerate(("待获取", 0, 2, -1), 1)
+    ])
+    rows = list_activities(sort="heat")["items"]
+    assert [(r["dynamic_id"], r["repost_count"], r["heat_missing"]) for r in rows] == [
+        ("3", 2, False), ("1", 0, True), ("2", 0, False), ("4", 0, True),
+    ]
+
+
 def test_get_summary_counts_are_consistent(isolated_home: Path, tmp_path, monkeypatch) -> None:
     # get_summary 还会读 ds_check_snapshots 等表，没有隔离库时单独跑会因缺表而红
     # （此前只在整套跑、由前面的用例先建好库时才通过）

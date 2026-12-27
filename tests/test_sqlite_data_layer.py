@@ -276,6 +276,30 @@ def test_activity_codec_preserves_business_type_int(isolated_home: Path) -> None
     assert back["prizes"][0]["description"] == "奖"
 
 
+def test_bulk_read_preserves_overlay_order_and_matches_single_reads(isolated_home):
+    from src.activity_store import get_activity, load_payload
+    from src.db.engine import get_engine
+
+    init_db()
+    with session_scope() as session:
+        for key, changed in (("2", "other"), ("1", "21"), ("3", None)):
+            row = activity_dict_to_row({
+                "dynamic_id": key, "business_type": 12, "skipped": True,
+                "repost_count": 98, "prizes": [{"description": "礼盒"}],
+            }, updated_at=int(key))
+            row.business_type, row.skipped, row.repost_count = changed, False, 0
+            session.add(row)
+    payload = load_payload()
+    rows = payload["activities"]
+    assert payload["updated_at"] == 3
+    assert rows == [get_activity(key) for key in ("1", "2", "3")]
+    assert [row["business_type"] for row in rows] == [21, "other", 12]
+    assert all(r["skipped"] is False and r["repost_count"] == 0 for r in rows)
+    rows[0]["prizes"].clear()
+    assert load_payload()["activities"][0]["prizes"] == [{"description": "礼盒"}]
+    assert not get_engine().pool.checkedout()
+
+
 def test_activity_crud_counts(isolated_home: Path) -> None:
     replace_all_activities(
         [
