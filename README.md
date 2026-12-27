@@ -63,7 +63,7 @@
 
 ## 快速开始
 
-> **已有用户升级前**　请先退出程序并备份整个 `BINGGO_HOME` 数据目录。首次启动会把 SQLite 升级到 v5，旧版不能直接打开新库。需要回退时请配合旧版使用升级前的备份。升级只从还在库中的记录提取清理依据，已裁剪的转发 ID 和无法证明由本程序新增的关注无法补回。
+> **已有用户升级前**　请先退出旧程序，关闭旧控制台标签页，并备份整个用户数据目录。首次启动会将 SQLite 升级至 v6，旧版不能直接打开新库。回退须使用对应版本的完整备份。v4 升级只能从仍保留的记录提取清理依据，已裁剪的转发 ID 和无法证明由本程序新增的关注无法补回。v6 从旧库当前最大的任务编号接续，已被旧版清掉的任务编号无法追溯。
 
 ### 源码运行（开发模式）
 
@@ -82,7 +82,7 @@ python scripts/run_dashboard.py        # 或 python binggo_launcher.py
 | Windows | `packaging/windows/build.ps1`（PyInstaller onedir + Inno Setup 安装包） |
 | macOS | `packaging/macos/build.py`（dmg/zip） |
 
-打包版数据位于 `%APPDATA%\Binggo`（Windows）或 `~/Library/Application Support/Binggo`（macOS），程序目录内不含用户数据，可放心升级替换。
+打包版默认把数据保存在 `%APPDATA%\Binggo`（Windows）或 `~/Library/Application Support/Binggo`（macOS）。解压 ZIP 也使用默认目录。设置 `BINGGO_PORTABLE=1` 后改用程序所在目录（macOS 用 `.app` 的父目录）。若已指定 `BINGGO_HOME`，则始终使用该目录。
 
 ## 配置说明
 
@@ -113,7 +113,7 @@ python scripts/run_dashboard.py        # 或 python binggo_launcher.py
 │   ├── account_pool.py       # 多账号池
 │   ├── sources/              # DS-1~10 数据源
 │   ├── pipeline/             # 发现流水线（分类→详情→状态→入库）
-│   └── db/                   # SQLite 数据层（schema v5 + 迁移）
+│   └── db/                   # SQLite 数据层（schema v6 + 迁移）
 ├── web/                      # FastAPI 控制台 + 前端
 │   ├── app.py                # 全部 REST API + SSE
 │   ├── actions.py            # 任务动作执行器（login/refresh/participate/…）

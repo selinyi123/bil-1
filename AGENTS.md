@@ -36,7 +36,7 @@ src/                    领域层（不依赖 web）
   lottery_actions.py    动作执行（like/follow/favorite/repost/comment）、ActionResult(extra)
   sources/              DS-1~10 数据源（fingerprint 增量、checkpoint）
   source_settings.py    DS-8/9/10 Web 受控配置（file:// 仅限 BINGGO_HOME、URL 脱敏）
-  db/                   SQLite（schema v5，含 cleanup_ownership）、activity_store、participation_store
+  db/                   SQLite（schema v6，含 cleanup_ownership 和 job_counter）、activity_store、participation_store
   clear_follows.py      清理（exact ownership：只删 created_dynamic_id 匹配的转发）
   draw_check.py         中奖深检（送达确认后才 mark read）
   notify.py             15 渠道通知（_http_ok 业务码校验、飞书官方签名）

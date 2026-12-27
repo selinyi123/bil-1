@@ -30,7 +30,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 | | `lottery_actions.py` | 动作执行 + `ActionResult(extra)`（created_dynamic_id） |
 | | `clear_follows.py` | 清理（exact ownership、默认 dry_run、分区取关） |
 | | `draw_check.py` / `notify.py` | 中奖深检（送达确认）、15 渠道通知（业务码校验） |
-| | `db/` | SQLite schema v5、activity/participation store、import、snapshots |
+| | `db/` | SQLite schema v6、活动和参与记录、清理归属、任务计数与快照 |
 | API `web/` | `app.py` | FastAPI 路由 + 中间件链（AssetCache→ApiContract→LocalControlPlaneGuard） |
 | | `actions.py` | run_action 统一执行器（refresh_all/participate/三连/check_prize/clear_follows…） |
 | | `product_routes.py` | 新架构路由（source-settings、settings/proxy） |
@@ -41,12 +41,13 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 | | `scripts/` | 约 30 个运维/迁移/调试脚本 |
 | | `packaging/` | Windows/macOS 打包（build.ps1、binggo.spec、installer.iss） |
 
-## 3. 数据模型（SQLite，schema v5）
+## 3. 数据模型（SQLite，schema v6）
 
 - `activities`：活动库（payload_json 全量 + 升格列）；`participations(uid,dynamic_id)`：用户状态
 - `participation_actions` 保存每账号最近 500 条动作日志，含失败或中断前已确认的动作。
 - `cleanup_ownership` 以账号、归属种类与目标 ID 为联合主键，独立于日志裁剪。v4 升级只回填尚存的转发记录，不推断旧关注归属。确认删除或取关后撤销对应依据。
 - `jobs`：任务（state/error_kind/message/result_json…）；`account_uid` 为服务端绑定的实际账号，历史任务和 login 可为 NULL
+- `job_counter` 只保存当前库已分配的最大任务编号。v5 升级时先取库内现存的最大编号，随后才能清理过期任务。新编号和回执在同一事务提交。v6 库丢失编号记录或编号落后于现存任务时拒绝启动。升级前已被旧程序彻底删除的历史编号无法重建。
 - `account_profile_cache(uid 主键)`：账号资料缓存（v3 迁移，不再串号）
 - `source_checkpoints(source_id)`：数据源 checkpoint（cv_id 存 fingerprint）
 - `watch_users` / `message_watch` / `draw_reminder_snapshots` / `watch_sync_snapshots` 等
