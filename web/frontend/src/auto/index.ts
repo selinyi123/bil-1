@@ -3,7 +3,7 @@
 
 import { state } from "../state";
 import { fetchJSON } from "../api/client";
-import { autoDock, autoDockBadge, autoDockCountdown, autoDockFatal, autoDockFatalText, autoDockHint, autoDockJob, autoDockPanel, autoDockPhase, autoDockPipeline, autoDockScheduler, autoDockStartBtn, autoDockStatus, autoDockStopBtn, autoDockToggle, autoDockToggleMeta } from "../dom";
+import { autoDock, autoDockBadge, autoDockCountdown, autoDockFatal, autoDockFatalText, autoDockHint, autoDockJob, autoDockPanel, autoDockMode, autoDockPipeline, autoDockScheduler, autoDockStartBtn, autoDockStatus, autoDockStopBtn, autoDockToggle, autoDockToggleMeta } from "../dom";
 import { openAppConfirm } from "../shell/confirm";
 import { showToast } from "../shell/toast";
 import { formatAutoCountdown, jobStateLabels, jobTone } from "../utils/format";
@@ -83,6 +83,7 @@ export function resolveAutoSchedulerText(status: AutoStatus | null | undefined) 
     return sanitizeUserText(s.state_label || s.message || "尚未启动");
   }
   const phase = sanitizeUserText(s.current_phase || "");
+  if (phase === "等待下一刻度") return "等待下次执行";
   if (phase && phase !== "—") return phase;
   return sanitizeUserText(s.message || "调度运行中");
 }
@@ -155,19 +156,16 @@ export function renderAutoDock(status: AutoStatus) {
   const schedulerState = String(status.state || "idle");
   const stateLabel = sanitizeUserText(status.state_label || status.message || "尚未启动");
   const message = sanitizeUserText(status.message || "");
-  const phase = sanitizeUserText(status.current_phase || "—");
   const hint = sanitizeUserText(status.next_hint || status.next_slot?.hint || "—");
 
   if (autoDockStatus) {
-    // 头部只保留短状态，长进度细节交给「调度 / 抽奖任务」行
-    autoDockStatus.textContent =
-      schedulerState === "running"
-        ? sanitizeUserText(status.state_label || "调度器运行中")
-        : message || stateLabel;
+    const started = String(status.started_at || "").match(/^\d{4}-(\d\d-\d\d \d\d:\d\d):\d\d$/);
+    autoDockStatus.textContent = schedulerState === "running" && started
+      ? `${started[1]} 启动 · 北京时间`
+      : message || stateLabel;
   }
-  if (autoDockPhase) {
-    autoDockPhase.textContent = phase;
-    autoDockPhase.classList.toggle("is-live", schedulerState === "running");
+  if (autoDockMode) {
+    autoDockMode.textContent = status.rotate_accounts ? "多账号轮转" : "当前账号";
   }
   if (autoDockHint) {
     autoDockHint.textContent = hint;

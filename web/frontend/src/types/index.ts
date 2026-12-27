@@ -36,6 +36,8 @@ export interface AutoNextSlot {
 
 export interface AutoStatus {
   state?: string;
+  started_at?: string | null;
+  rotate_accounts?: boolean;
   next_slot?: AutoNextSlot | null;
   server_now?: string | null;
   server_now_unix?: number | null;

@@ -1445,7 +1445,6 @@ html.sidebar-init-collapsed .system-btn {
   }
 
   .auto-dock-panel.is-entering .auto-dock-body > *,
-  .auto-dock-phase-chip.is-live,
   .auto-dock-step[data-status="active"]::before,
   .auto-dock-step[data-status="waiting"]::before {
     animation: none !important;
@@ -5592,28 +5591,18 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   gap: 8px;
 }
 
-.auto-dock-phase-chip {
+.auto-dock-mode {
   max-width: 58%;
   padding: 2px 7px;
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.auto-dock-phase-chip.is-live {
-  animation: auto-phase-breathe 1.8s ease-in-out infinite;
-}
-
-@keyframes auto-phase-breathe {
-  0%,
-  100% { opacity: 1; }
-  50% { opacity: 0.72; }
 }
 
 .auto-dock-meta-label {

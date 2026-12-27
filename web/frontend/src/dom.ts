@@ -213,7 +213,7 @@ export const autoDockJob = document.getElementById("auto-dock-job");
 
 export const autoDockScheduler = document.getElementById("auto-dock-scheduler");
 
-export const autoDockPhase = document.getElementById("auto-dock-phase");
+export const autoDockMode = document.getElementById("auto-dock-mode");
 
 export const autoDockHint = document.getElementById("auto-dock-hint");
 

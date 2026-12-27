@@ -266,6 +266,7 @@ class AutoScheduler:
             self._status.fatal_error = None
             self._status.rotate_accounts = rotate
             self._status.current_phase = "等待下一刻度"
+            self._status.refresh_batch_key = None
             self._status.refresh_pipeline = _idle_pipeline()
             self._thread = threading.Thread(target=self._loop, name="binggo-auto-scheduler", daemon=True)
             self._thread.start()
@@ -339,6 +340,7 @@ class AutoScheduler:
                     self._status.message = reason
                     self._status.stopped_at = _now_iso()
                     self._status.current_phase = ""
+                    self._status.refresh_batch_key = None
                     self._status.refresh_pipeline = _idle_pipeline()
             self._log("warn", f"调度器已停止：{reason}")
             self._schedule_auto_snapshot(force=True)
@@ -354,10 +356,10 @@ class AutoScheduler:
             self._status.fatal_error = message
             self._status.stopped_at = _now_iso()
             self._status.current_phase = "已停机"
-            self._status.refresh_pipeline = {
-                **(self._status.refresh_pipeline or _idle_pipeline()),
-                "active": False,
-            }
+            if self._status.refresh_pipeline.get("active"):
+                # 停止等待无法证明在途任务失败，不把它记到上一个批次。
+                self._status.refresh_batch_key = None
+                self._status.refresh_pipeline = _idle_pipeline()
         self._log("error", f"致命停机：{message}")
         self._schedule_auto_snapshot(force=True)
 
@@ -367,10 +369,21 @@ class AutoScheduler:
             self._logs.append(entry)
         self._publish_auto_log(entry)
 
-    def _set_phase(self, phase: str, message: str | None = None) -> None:
+    def _set_phase(
+        self, phase: str, message: str | None = None, *, refresh_result: tuple[str, list[str]] | None = None
+    ) -> None:
         slot = _next_slot(datetime.now(CN_TZ))
         with self._lock:
-            if (
+            if refresh_result is not None:
+                # 批次、步骤和阶段一次发布，避免已完成的批次仍显示「等待结束」。
+                key, completed = refresh_result
+                pipeline = _idle_pipeline()
+                if completed:
+                    for i, step in enumerate(pipeline["steps"]):
+                        step["status"] = completed[i] if i < len(completed) else "skipped"
+                self._status.refresh_batch_key = key if completed else None
+                self._status.refresh_pipeline = pipeline
+            elif (
                 self._status.current_phase == phase
                 and (message is None or self._status.message == message)
                 and self._status.next_slot == slot
@@ -529,30 +542,22 @@ class AutoScheduler:
                     kind = getattr(exc, "error_kind", None)
                     completed.append({"business_partial": "partial", "cancelled": "cancelled"}.get(kind, "error"))
                     self._log("warn", f"「{item['label']}」业务结束：{exc}，继续下一项")
-            self._done_refresh.add(key)
-            with self._lock:
-                self._status.refresh_batch_key = key
             labels = {"skipped": "已跳过", "partial": "部分完成", "cancelled": "已取消", "error": "失败"}
             issues = [f"{s['label']}{labels[r]}" for s, r in zip(REFRESH_STEPS, completed) if r in labels]
             summary = "刷新批次已完成" if not issues else "刷新批次结束，" + "，".join(issues)
             self._log("warn" if issues else "info", f"{key} {summary}")
-            self._set_pipeline(active=False, completed=completed)
-            self._set_phase("等待下一刻度", summary)
         except CollisionError as exc:
             # 已有写任务在跑（Web 或 CLI）：跳过本时间槽，下个槽照常，不停机。
             self._log("warn", f"刷新批次 {key} 撞车已跳过：{exc}")
-            self._done_refresh.add(key)
-            self._set_pipeline(active=False)
-            self._set_phase("等待下一刻度", "已有写任务在运行，跳过本批次")
-            return
+            summary = "已有写任务在运行，跳过剩余步骤" if completed else "已有写任务在运行，跳过本批次"
         except Exception as exc:
             if _is_hard_failure(exc):
                 self._fatal(str(exc))
                 return
             self._log("error", f"刷新批次中断 {key}：{exc}")
-            self._done_refresh.add(key)
-            self._set_pipeline(active=False)
-            self._set_phase("等待下一刻度", f"刷新批次异常已跳过：{exc}")
+            summary = f"刷新批次异常已跳过：{exc}"
+        self._done_refresh.add(key)
+        self._set_phase("等待下一刻度", summary, refresh_result=(key, completed))
 
     def _run_triple_slot(self, key: str) -> None:
         with self._lock:

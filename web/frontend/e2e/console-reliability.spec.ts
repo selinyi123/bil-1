@@ -206,6 +206,8 @@ test("refresh steps retain the scheduler's active and completed states", async (
     .map((label, index) => ({ index, label, status: ["done", "active", "pending"][index] }));
   await page.route("**/api/auto/status", r => r.fulfill({ json: {
     state: "running", refresh_batch_key: finished ? "2026-12-28-00" : null,
+    started_at: "2026-12-27 18:29:40", rotate_accounts: true,
+    current_phase: finished ? "等待下一刻度" : "等待结束：更新监控用户动态",
     job_probe: finished ? { job_state: "success", job_attention: "partial", job_label: "刷新任务状态" } : {},
     refresh_pipeline: { active: !finished, step_index: finished ? -1 : 1, steps },
   } }));
@@ -213,6 +215,8 @@ test("refresh steps retain the scheduler's active and completed states", async (
   await expect(page.locator("#connection-status")).toHaveText("实时更新");
   await page.locator("#auto-dock-toggle").click();
   const rows = page.locator("#auto-dock-pipeline .auto-dock-step");
+  await expect(page.locator("#auto-dock-status")).toContainText("12-27 18:29 启动");
+  await expect(page.locator("#auto-dock-mode")).toHaveText("多账号轮转");
   await expect(page.locator(".auto-dock-pipeline-block")).toHaveClass(/is-active/);
   await expect(rows.nth(1)).toContainText("更新监控用户动态");
   expect(await rows.evaluateAll(nodes => nodes.map(n => n.getAttribute("data-status"))))
@@ -223,6 +227,7 @@ test("refresh steps retain the scheduler's active and completed states", async (
   steps.forEach((step, i) => { step.status = ["done", "skipped", "partial"][i]; });
   await page.locator("#auto-dock-toggle").click();
   await expect(page.locator(".auto-dock-pipeline-note")).toContainText("12-28 00:00");
+  await expect(page.locator("#auto-dock-scheduler")).toHaveText("等待下次执行");
   await expect(page.locator(".auto-dock-step-state")).toHaveText(["已完成", "已跳过", "部分完成"]);
   await expect(page.locator("#auto-dock-job")).toHaveText("部分完成 · 刷新任务状态");
   await expect(page.locator("#auto-dock-job")).toHaveAttribute("data-tone", "warning");

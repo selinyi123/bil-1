@@ -474,6 +474,39 @@ def test_refresh_progress_keeps_skipped_and_partial_steps_when_the_next_job_runs
     assert "跳过" in status["logs"][-1]["message"] and "部分完成" in status["logs"][-1]["message"]
 
 
+@pytest.mark.parametrize("stop_at", ["complete", "collision", "fatal"])
+def test_refresh_snapshot_never_mixes_finished_steps_with_previous_phase(monkeypatch, isolated_home, stop_at):
+    scheduler = AutoScheduler()
+    scheduler._status.state = "running"
+    scheduler._status.refresh_batch_key = "2026-12-27-18"
+    snapshots = []
+
+    def run_step(action, *, pipeline_index):
+        scheduler._set_phase("等待结束")
+        scheduler._set_pipeline(active=True, step_index=pipeline_index, waiting=True)
+        if pipeline_index == 1:
+            if stop_at == "collision":
+                raise CollisionError("busy")
+            if stop_at == "fatal":
+                raise RuntimeError("等待「监控」超时")
+        return {"skipped": False}
+
+    monkeypatch.setattr(scheduler, "_schedule_auto_snapshot", lambda **kw: snapshots.append(scheduler.get_status()))
+    monkeypatch.setattr(scheduler, "_click_and_wait", run_step)
+    scheduler._run_refresh_batch("2026-12-27-21")
+    status = scheduler.get_status()
+    if stop_at == "fatal":
+        assert status["state"] == "fatal"
+        assert all(s["status"] not in {"waiting", "active"} for s in status["refresh_pipeline"]["steps"])
+        return
+    expected = ["done", "done", "done"] if stop_at == "complete" else ["done", "skipped", "skipped"]
+    assert [s["status"] for s in status["refresh_pipeline"]["steps"]] == expected
+    assert status["refresh_batch_key"] == "2026-12-27-21"
+    finished = [s for s in snapshots if s["refresh_batch_key"] == "2026-12-27-21"]
+    assert finished and all(s["current_phase"] == "等待下一刻度" for s in finished)
+    assert all(not s["refresh_pipeline"]["active"] for s in finished)
+
+
 def test_next_slot_before_refresh() -> None:
     now = datetime(2026, 7, 17, 2, 56, tzinfo=timezone(timedelta(hours=8)))
     slot = _next_slot(now)
