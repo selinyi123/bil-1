@@ -385,12 +385,19 @@ def api_start_job(request: JobRequest) -> dict[str, Any]:
         dynamic_id = str(params.get("dynamic_id") or "").strip()
         if not is_valid_dynamic_id(dynamic_id):
             raise AppError(ErrorCode.VALIDATION_ERROR, "活动 ID 无效")
+    if request.action == "participate_triple" and params.get("expected_dynamic_ids") is not None:
+        ids = params["expected_dynamic_ids"]
+        if len(set(ids)) != len(ids) or not all(is_valid_dynamic_id(item) for item in ids):
+            raise AppError(ErrorCode.VALIDATION_ERROR, "候选活动 ID 无效或重复")
     account_uid: str | None = None
     if request.action != "login":
         effective_uid = resolve_effective_uid()
         if effective_uid is None:
             raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
         account_uid = str(effective_uid)
+        # 页面和前置校验只能限制执行身份，不能替服务端选择账号。
+        if any(uid is not None and str(uid) != account_uid for uid in (request.expected_uid, account.get("mid"))):
+            raise AppError(ErrorCode.ACCOUNT_CHANGED, "当前账号已切换，任务未启动。请刷新账号并核对后再操作。")
     job_id = runner.try_start(request.action, params, source="ui", account_uid=account_uid)
     if job_id is None:
         raise AppError(ErrorCode.JOB_BUSY, "已有任务正在运行")

@@ -1141,6 +1141,11 @@ export function updateJobUI(job: JobStatus) {
 
 export async function startJob(action: string, params: Record<string, any> = {}) {
   if (!requireSetup(action)) return false;
+  const expected_uid = action === "login" ? undefined : String(state.account?.mid ?? "");
+  if (expected_uid === "") {
+    showToast("暂时无法核实当前账号，请刷新账号后再操作", "warning");
+    return false;
+  }
   if (jobStarting) {
     showToast("上一个任务正在启动中，请稍候", "warning");
     return false;
@@ -1165,8 +1170,9 @@ export async function startJob(action: string, params: Record<string, any> = {})
     const receipt = await fetchJSON<{ job: JobStatus }>("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, params }),
+      body: JSON.stringify({ action, params, expected_uid }),
     }).catch(error => {
+      if (error.code === "ACCOUNT_UNVERIFIED" || error.code === "ACCOUNT_CHANGED") throw error;
       if (error.httpStatus && error.httpStatus < 500) throw error;
       return null;
     });

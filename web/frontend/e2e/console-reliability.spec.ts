@@ -422,6 +422,43 @@ test("a slow old candidate response cannot replace a newer filtered list", async
   expect(await action.isDisabled()).toBe(true);
 });
 
+test("a stale tab submits only the account and candidates it saw and never replays after a conflict", async ({ page }) => {
+  const seen: unknown[] = [];
+  const uid = "9007199254740993";
+  await page.route("**/api/account", route => route.fulfill({ json: { logged_in: true, mid: uid, uname: "当前显示" } }));
+  await page.route("**/api/jobs", route => {
+    seen.push(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { error: { code: "ACCOUNT_CHANGED", message: "当前账号已切换，任务未启动" } } });
+  });
+  await gotoOverview(page);
+  await openActivities(page);
+  const triple = page.locator("#triple-participate-btn");
+  await expect(triple).toBeEnabled();
+  const ids = await page.locator("#activities-body [data-action=participate]").evaluateAll(
+    els => els.map(el => el.getAttribute("data-dynamic-id")));
+  expect(ids).toHaveLength(2);
+  await triple.click();
+  await expect(page.locator(".toast")).toContainText("当前账号已切换");
+  await expect(triple).toBeEnabled();
+  expect(seen).toEqual([{ action: "participate_triple", expected_uid: uid, params: { expected_dynamic_ids: ids } }]);
+  await expect(page.locator(".toast-action-btn").filter({ hasText: "重试" })).toHaveCount(0);
+});
+
+test("a confirmation for one account cannot clear follows for a different account", async ({ page }) => {
+  let submissions = 0;
+  await page.route("**/api/jobs", route => { submissions++; return route.abort(); });
+  await gotoOverview(page);
+  await expect(page.locator("#sidebar-account-card")).toContainText("999001");
+  await page.locator('[data-extra-tool="clear_run"]').click();
+  await expect(page.locator("#app-confirm-modal")).toContainText("UID 999001");
+  await page.route("**/api/account", route => route.fulfill({ json: { logged_in: true, mid: 999002 } }));
+  await page.evaluate(() => window.dispatchEvent(new Event("binggo:auth-expired")));
+  await expect(page.locator("#sidebar-account-card")).toContainText("999002");
+  await page.locator("#app-confirm-yes").click();
+  await expect(page.locator(".toast-warning")).toContainText("未执行清理");
+  expect(submissions).toBe(0);
+});
+
 test("a 16 digit watch ID survives form, refresh, confirmation and DELETE", async ({ page }) => {
   const mid = "9007199254740993";
   const users = [{ mid: "9007199254740992", name: "保留" }];

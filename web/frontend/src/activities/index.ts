@@ -362,7 +362,9 @@ export function renderTripleParticipateBar(
 }
 
 export function buildActivityFilterJobParams() {
-  const params: Record<string, string> = {};
+  const params: Record<string, string | string[]> = {
+    expected_dynamic_ids: (state.tripleTargets.items as TripleTargetItem[]).map(item => String(item.dynamic_id)),
+  };
   if (state.filters.draw) params.draw = state.filters.draw;
   if (state.filters.q) params.q = state.filters.q;
   if (state.filters.type) params.lottery_type = state.filters.type;

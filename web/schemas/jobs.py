@@ -51,6 +51,7 @@ class _ParticipateTripleParams(BaseModel):
     sort: str | None = None
     order: str | None = None
     from_auto: bool | None = None
+    expected_dynamic_ids: list[str] | None = Field(default=None, min_length=1, max_length=3)
 
 
 class _ClearFollowsParams(BaseModel):
@@ -132,6 +133,7 @@ class JobRequest(BaseModel):
 
     action: str
     params: dict[str, Any] | None = None
+    expected_uid: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
 
 
 class JobStatusOut(BaseModel):

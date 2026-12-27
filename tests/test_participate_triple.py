@@ -214,7 +214,22 @@ def test_summarize_triple_participate_targets() -> None:
     assert summary["items"][0]["dynamic_id"] == _id(1)
 
 
-def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("current", [[], [101], [101, 103], [101, 102, 103]])
+def test_changed_triple_candidates_do_not_start_any_external_actions(current):
+    targets = [_row(_id(n), can_participate=True) for n in current]
+    with (
+        patch("web.actions.pick_triple_participate_targets", return_value=targets),
+        patch("web.actions.build_triple_progress_plan", side_effect=AssertionError("应在执行前停止")),
+        patch("web.actions.BilibiliClient") as client,
+    ):
+        result = run_action("participate_triple", {"expected_dynamic_ids": [_id(101), _id(102)]})
+    client.assert_not_called()
+    assert result["ok"] is False and result["result"]["skipped"]
+    assert "候选活动已变化" in result["message"]
+
+
+@pytest.mark.parametrize("params", [{}, {"expected_dynamic_ids": [_id(101), _id(102)]}])
+def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatch, params) -> None:
     targets = [_row(_id(101), can_participate=True), _row(_id(102), can_participate=True)]
     calls: list[str] = []
     client_instances: list[object] = []
@@ -257,7 +272,7 @@ def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatc
         patch("web.actions.refresh_local_activity_statuses"),
         patch("web.actions.BilibiliClient", FakeClient),
     ):
-        payload = run_action("participate_triple", {}, on_progress=on_progress)
+        payload = run_action("participate_triple", params, on_progress=on_progress)
 
     assert set(calls) == {_id(101), _id(102)}
     assert len(calls) == 2

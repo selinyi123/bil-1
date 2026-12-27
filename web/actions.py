@@ -942,6 +942,13 @@ def run_action(
             viewer_uid=str(account_context.uid) if account_context else None,
             **filters,
         )
+        expected = params.get("expected_dynamic_ids")
+        if expected is not None and expected != [str(item["dynamic_id"]) for item in targets]:
+            return {
+                "ok": False,
+                "message": "候选活动已变化，本次未参与。请核对更新后的列表。",
+                "result": {"skipped": True, "joined": 0, "items": []},
+            }
         from_auto = bool(params.get("from_auto"))
         # 乱序参与（源自 LAS）：防固定顺序被开奖机过滤，缺省开启
         from src.participate_enhance import load_participate_enhance

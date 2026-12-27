@@ -3,6 +3,7 @@ import { fetchJSON } from "../api/client";
 import { loadActivities, loadSummary } from "../activities/index";
 import { invalidateAccount, loadAccount } from "../account/index";
 import { accountHero } from "../dom";
+import { state } from "../state";
 import { startJob } from "../jobs/index";
 import { openAppConfirm as rawOpenAppConfirm } from "../shell/confirm";
 import { showToast } from "../shell/toast";
@@ -727,11 +728,12 @@ function bindToolsPanel(tools: HTMLDivElement): void {
           return;
         }
         const partition = resolveCleanupPartitionName(lastEnhanceConfig);
+        const uid = state.account?.mid;
         const maxDays = Number(params.max_days || 30);
         const deleteDynamic = Boolean(params.delete_dynamic);
         const whitelist = String(params.white_list || "");
         const confirmed = await openAppConfirm({
-          eyebrow: "清理 · 不可撤销",
+          eyebrow: `清理 · UID ${uid || "待确认"} · 不可撤销`,
           title: "确认执行真实清理？",
           desc: `${deleteDynamic ? `将删除超过 ${maxDays} 天且归属已确认的转发动态。` : "本次不删除动态。"}同时会清理「${partition}」里的临时关注。`,
           bullets: [
@@ -748,6 +750,10 @@ function bindToolsPanel(tools: HTMLDivElement): void {
           },
         });
         if (!confirmed) return;
+        if (state.account?.mid !== uid) {
+          showToast("账号已切换，未执行清理。请重新核对账号。", "warning");
+          return;
+        }
         await startJob("clear_follows", params);
       });
     });

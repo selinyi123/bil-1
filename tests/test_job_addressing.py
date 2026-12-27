@@ -41,6 +41,51 @@ def test_start_and_fetch_remain_bound_after_next_start(isolated_home, monkeypatc
     assert client.get("/api/jobs/99999999999999999999999999").status_code == 400
 
 
+@pytest.mark.parametrize("profile, tab", [(42, None), (43, "42")])
+def test_account_change_since_profile_or_page_load_prevents_start(isolated_home, profile, tab):
+    request = {"action": "clear_follows", "params": {"dry_run": False}}
+    if tab is not None:
+        request["expected_uid"] = tab
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True, "mid": profile}),
+        patch("web.api_errors.is_llm_ready", return_value=True),
+        patch("web.app.resolve_effective_uid", return_value=43),
+        patch.object(runner, "try_start", return_value=None) as start,
+    ):
+        response = TestClient(app).post("/api/jobs", json=request)
+    start.assert_not_called()
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ACCOUNT_CHANGED"
+
+
+def test_matching_large_uid_is_only_a_precondition(isolated_home):
+    uid = 9007199254740993
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True, "mid": uid}),
+        patch("web.api_errors.is_llm_ready", return_value=True),
+        patch("web.app.resolve_effective_uid", return_value=uid),
+        patch.object(runner, "try_start", return_value=None) as start,
+    ):
+        response = TestClient(app).post("/api/jobs", json={"action": "refresh_status", "expected_uid": str(uid)})
+    start.assert_called_once_with("refresh_status", {}, source="ui", account_uid=str(uid))
+    assert response.json()["error"]["code"] == "JOB_BUSY"
+
+
+@pytest.mark.parametrize("ids", [[], ["x"], ["1" * 19] * 2, [str(n) * 18 for n in range(1, 5)]])
+def test_invalid_expected_candidates_never_start_a_job(isolated_home, ids):
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True, "mid": 42}),
+        patch("web.api_errors.is_llm_ready", return_value=True),
+        patch("web.app.resolve_effective_uid", return_value=42),
+        patch.object(runner, "try_start", return_value=None) as start,
+    ):
+        response = TestClient(app).post("/api/jobs", json={
+            "action": "participate_triple", "params": {"expected_dynamic_ids": ids},
+        })
+    assert response.status_code == 400
+    start.assert_not_called()
+
+
 def test_recovery_cannot_interrupt_another_writer(isolated_home):
     from src.job_store import get_job
     from src.writer_lock import writer_lock
