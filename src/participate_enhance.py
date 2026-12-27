@@ -82,10 +82,12 @@ class AtUserModel(BaseModel):
             if value <= 0:
                 raise ValueError("uid 必须是大于 0 的纯数字")
             return value
-        if isinstance(value, float) and value.is_integer() and value > 0:
+        if isinstance(value, float) and value.is_integer() and 0 < value < 2**53:
             return int(value)
-        if isinstance(value, str) and value.strip().isdigit():
-            return int(value.strip())
+        if isinstance(value, str) and value.strip().isdecimal():
+            uid = int(value.strip())
+            if uid > 0:
+                return uid
         raise ValueError("uid 必须是纯数字")
 
 

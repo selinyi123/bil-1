@@ -225,7 +225,7 @@ function buildEnhancePanel(): HTMLDivElement {
           <input type="text" id="enh-partition-name" placeholder="抽奖临时关注">
         </div>
       </div>
-      <p class="extra-form-hint">@ 用户必须填写 <code>uid:昵称</code>；只填 UID 会被拒绝，避免保存后执行时静默失效。高级 JSON 中的 <code>copy_chat.enabled</code> 仅为旧配置兼容，不再是第二个运行期开关。</p>
+      <p class="extra-form-hint">每行填写一组 <code>uid:昵称</code>。随机延迟须大于 0 秒，最长 600 秒。评论方式以参与策略为准。</p>
     </div>
     <div class="extra-config-body" data-enhance-json hidden>
       <textarea class="extra-config-textarea" aria-label="参与增强配置 JSON" spellcheck="false" rows="14" placeholder="加载中…"></textarea>
@@ -248,20 +248,18 @@ function readEnhanceForm(): ConfigRecord {
   const atUsers = parseAtUsers(val("enh-at-users"));
   const min = Number(val("enh-interval-min"));
   const max = Number(val("enh-interval-max"));
+  if (!(min > 0 && min <= max && max <= 600)) {
+    throw new Error("延迟须大于 0 秒，不超过 600 秒，且下限不能高于上限");
+  }
   return {
-    // legacy compatibility only; participate_text_mode is the authoritative switch.
     copy_chat: {
-      enabled: true,
       blockwords,
       exclude_author: chk("enh-copy-chat-exclude"),
     },
     at_users: atUsers,
     topic: val("enh-topic").trim(),
     shuffle_targets: chk("enh-shuffle"),
-    action_interval_sec: {
-      min: Number.isFinite(min) && min > 0 ? min : 0.75,
-      max: Number.isFinite(max) && max > 0 ? max : 2.25,
-    },
+    action_interval_sec: { min, max },
     partition: {
       enabled: chk("enh-partition"),
       name: val("enh-partition-name").trim() || "抽奖临时关注",
@@ -281,7 +279,7 @@ function fillEnhanceForm(config: ConfigRecord): void {
   const copyChat = (config.copy_chat ?? {}) as ConfigRecord;
   const interval = (config.action_interval_sec ?? {}) as ConfigRecord;
   const partition = (config.partition ?? {}) as ConfigRecord;
-  const atUsers = (config.at_users ?? []) as Array<{ uid: number; name?: string }>;
+  const atUsers = (config.at_users ?? []) as Array<{ uid: number | string; name?: string }>;
   setChk("enh-copy-chat-exclude", copyChat.exclude_author);
   setChk("enh-shuffle", config.shuffle_targets);
   setChk("enh-partition", partition.enabled);
@@ -577,6 +575,9 @@ function bindConfigPanel(wrap: HTMLDivElement, kind: "enhance" | "notify"): void
     if (json.hidden) return mergeConfig(base, read());
     const parsed: unknown = JSON.parse(textarea.value);
     if (!isRecord(parsed)) throw new Error("配置应为 JSON 对象");
+    if (kind === "enhance" && Array.isArray(parsed.at_users) && parsed.at_users.some(
+      user => typeof user?.uid === "number" && !Number.isSafeInteger(user.uid),
+    )) throw new Error("过长的 @ 用户 UID 请用双引号包裹，以免数字被舍入");
     return parsed;
   }
 
@@ -593,8 +594,8 @@ function bindConfigPanel(wrap: HTMLDivElement, kind: "enhance" | "notify"): void
       form.hidden = advanced;
       json.hidden = !advanced;
       modes.forEach(t => t.classList.toggle("is-active", t === tab));
-    } catch {
-      showToast("请检查配置格式，修改仍在当前编辑区", "error");
+    } catch (e) {
+      showToast(e instanceof SyntaxError ? "请检查 JSON 格式，修改仍在当前编辑区" : errText(e), "error");
     }
   });
 

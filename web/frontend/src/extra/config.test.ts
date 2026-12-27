@@ -33,6 +33,8 @@ describe("extra config contract helpers", () => {
     ]);
     expect(() => parseAtUsers("294887687")).toThrow(/uid:昵称/);
     expect(() => parseAtUsers("abc:昵称")).toThrow(/uid:昵称/);
+    expect(() => parseAtUsers("0:昵称")).toThrow(/UID/);
+    expect(parseAtUsers("9007199254740993:甲")).toEqual([{ uid: "9007199254740993", name: "甲" }]);
   });
 
   it("shows the same cleanup partition the backend will use", () => {

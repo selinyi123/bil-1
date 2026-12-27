@@ -629,12 +629,18 @@ def _remove_account_settings(name: str, account_uid: str) -> dict[str, Any]:
     return {"ok": True, "account_uid": str(uid), "has_override": False}
 
 
+def _browser_enhance(config: dict[str, Any]) -> dict[str, Any]:
+    return {**config, "at_users": [
+        {**user, "uid": browser_id(user["uid"])} for user in config["at_users"]
+    ]}
+
+
 @app.get("/api/settings/enhance", tags=["settings"])
 def api_get_enhance_settings(account_uid: str | None = None) -> dict[str, Any]:
     from src.participate_enhance import sanitize_participate_enhance
 
     _, raw, meta = _read_settings("participate_enhance.json", account_uid)
-    return {**meta, "config": sanitize_participate_enhance(raw)}
+    return {**meta, "config": _browser_enhance(sanitize_participate_enhance(raw))}
 
 
 @app.put("/api/settings/enhance", tags=["settings"])
@@ -652,7 +658,7 @@ def api_update_enhance_settings(request: dict[str, Any], account_uid: str | None
             f"参与增强配置无效：{format_enhance_validation_error(exc)}",
         ) from exc
     _save_settings("participate_enhance.json", uid, merged)
-    return {**meta, "has_override": uid is not None or meta["has_override"], "config": merged}
+    return {**meta, "has_override": uid is not None or meta["has_override"], "config": _browser_enhance(merged)}
 
 
 @app.delete("/api/settings/enhance", tags=["settings"])

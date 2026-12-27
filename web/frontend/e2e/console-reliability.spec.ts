@@ -733,6 +733,7 @@ test("account overrides use independent forms and cleanup follows the saved part
   await expect(rules).toHaveValue(shared.keywords.join("\n"));
   const enhance = page.locator("#extra-panel-enhance");
   await enhance.locator('[data-scope="account"]').click();
+  await enhance.locator("#enh-at-users").fill("9007199254740993:甲");
   await enhance.locator("#enh-partition").check();
   await enhance.locator("#enh-partition-name").fill("账号专属分区");
   await enhance.locator('[data-extra-save="enhance"]').click();
@@ -743,6 +744,7 @@ test("account overrides use independent forms and cleanup follows the saved part
   await page.locator('[data-section="settings"]').click();
   await expect(local).toHaveAttribute("aria-pressed", "true");
   await expect(rules).toHaveValue("本账号测试");
+  await expect(enhance.locator("#enh-at-users")).toHaveValue("9007199254740993:甲");
   await restore.click();
   await page.keyboard.press("Escape");
   await expect(restore).toBeVisible();
@@ -754,6 +756,30 @@ test("account overrides use independent forms and cleanup follows the saved part
   await page.locator("#app-confirm-yes").click();
   await expect(page.locator("#cleanup-partition-name")).toHaveValue("抽奖临时关注");
   expect((await (await request.get(url)).json()).has_override).toBe(false);
+});
+
+test("invalid delays and rounded mention IDs cannot overwrite saved settings", async ({ page }) => {
+  let saves = 0;
+  page.on("request", r => {
+    if (r.method() === "PUT" && r.url().includes("/api/settings/enhance")) saves++;
+  });
+  await gotoOverview(page);
+  await page.locator('[data-section="settings"]').click();
+  const panel = page.locator("#extra-panel-enhance");
+  const save = panel.locator("[data-extra-save]");
+  const delay = panel.locator("#enh-interval-min");
+  await delay.fill("0");
+  await save.click();
+  await expect(page.locator(".toast-error").last()).toContainText("延迟须大于");
+  await expect(delay).toHaveValue("0");
+  await delay.fill("1");
+  await panel.locator('[data-enhance-mode="json"]').click();
+  const json = panel.getByLabel("参与增强配置 JSON");
+  await json.fill('{"at_users":[{"uid":9007199254740993,"name":"甲"}]}');
+  await save.click();
+  await expect(page.locator(".toast-error").last()).toContainText("双引号");
+  await expect(json).toHaveValue(/9007199254740993/);
+  expect(saves).toBe(0);
 });
 
 test("a delayed independent notify read cannot populate the next account", async ({ page }) => {

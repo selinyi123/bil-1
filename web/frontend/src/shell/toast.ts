@@ -61,9 +61,9 @@ export function showToast(message: string, type = "info", detail = "", actions: 
       action?.onClick?.();
     });
   });
-  if (type === "success" && !actions.length && window.matchMedia("(max-width: 520px)").matches) {
+  if (type === "success" && !actions.length) {
     toastStack.querySelectorAll(".toast-success").forEach(previous => {
-      if (!previous.querySelector(".toast-action-btn")) previous.remove();
+      if (!previous.querySelector(".toast-action-btn, .toast-detail")) previous.remove();
     });
   }
   toastStack.appendChild(toast);

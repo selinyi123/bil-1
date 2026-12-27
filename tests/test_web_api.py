@@ -209,6 +209,18 @@ def test_enhance_settings_put_rejects_type_error(isolated_home) -> None:
     assert "shuffle_targets" in data["error"]["message"]
 
 
+def test_enhance_settings_keep_exact_at_user_uid(isolated_home) -> None:
+    url = "/api/settings/enhance"
+    uid = "9007199254740993"
+    tags = [{"uid": uid, "name": "甲"}]
+    response = client.put(url, json={"at_users": tags})
+    assert response.status_code == 200 and response.json()["config"]["at_users"] == tags
+    assert client.get(url).json()["config"]["at_users"] == tags
+    for bad in ("0", float(uid)):
+        assert client.put(url, json={"at_users": [{"uid": bad, "name": "乙"}]}).status_code == 400
+    assert client.get(url).json()["config"]["at_users"] == tags
+
+
 def test_enhance_settings_put_rejects_bad_at_users(isolated_home) -> None:
     resp = client.put(
         "/api/settings/enhance",
