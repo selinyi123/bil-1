@@ -60,16 +60,17 @@ export async function loadRecentJobs() {
   }
 }
 
-function advice(job: Entry, result: Record<string, unknown>) {
-  if (job.attention === "unknown") return "部分操作没有收到确认。请先到 B 站核实，避免重复参与或清理。";
-  if (job.attention === "interrupted") return "任务中断，已完成的操作可能仍然生效。请先核对记录。";
+function advice(attention: string, result: Record<string, unknown>) {
+  if (attention === "unknown") return "部分操作没有收到确认。请先到 B 站核实，避免重复参与或清理。";
+  if (attention === "incomplete") return "请检查本机磁盘空间和写入权限。已执行的操作仍可能生效，请先核对结果，避免重复提交。";
+  if (attention === "interrupted") return "任务中断，已完成的操作可能仍然生效。请先核对记录。";
   const failed = Array.isArray(result.sources)
     ? result.sources.filter(item => item && typeof item === "object" && "error" in item).map(item => item.source_id)
     : result.failed_source_ids;
   if (Array.isArray(failed) && failed.length) return `检查失败的数据源有 ${failed.join("、")}。可到数据源页单独检查。`;
   if (result.delivery_unconfirmed) return "通知未确认送达，请检查通知设置及未读消息。";
   if (result.ack_failed || result.dm_incomplete) return "部分私信尚未核对或标记已读，请到 B 站确认。";
-  if (job.attention === "partial") return "只有部分步骤完成，请先核对日志再操作。";
+  if (attention === "partial") return "只有部分步骤完成，请先核对日志再操作。";
   return "";
 }
 
@@ -90,10 +91,15 @@ async function showDetail(entry: Entry) {
     if (!detail.open || opened !== detailGeneration) return;
     if (job.id !== entry.id) throw new Error();
     const elapsed = Number(job.finished_at) - Number(job.started_at);
-    if (job.finished_at && elapsed >= 0) meta.textContent += ` · 耗时 ${elapsed} 秒`;
-    const status = entry.attention || job.state || entry.state;
+    if (job.started_at && job.finished_at && elapsed >= 0) {
+      const duration = document.createElement("span");
+      duration.textContent = elapsed ? `耗时 ${elapsed} 秒` : "耗时不足 1 秒";
+      meta.append(duration);
+    }
+    const attention = job.attention ?? entry.attention;
+    const status = attention && attention !== "incomplete" ? attention : job.state || entry.state;
     message.textContent = [jobStateLabels[status], sanitizeUserText(job.message)].filter(Boolean).join(" · ");
-    note.textContent = advice(entry, job.result || {});
+    note.textContent = advice(attention, job.result || {});
     note.hidden = !note.textContent;
     log.textContent = sanitizeUserText(job.log) || "没有可显示的日志。";
     log.hidden = false;

@@ -320,6 +320,12 @@ test("automatic receipts distinguish partial results and quiet skips from real f
   await expect(page.locator("#log-dock-status")).toHaveText("待核实");
   await expect(page.locator(".toast-warning")).toContainText("请先到 B 站核对");
   await expect(page.locator(".toast-success, .toast-action-btn")).toHaveCount(0);
+  await warning.locator(".toast-close").click();
+  await end(5716, { state: "success", attention: "incomplete", message: "本机记录不完整，已更新 2 条。",
+    result: { receipt_incomplete: true } });
+  await expect(page.locator("#log-dock-status")).toHaveText("记录不全");
+  await expect(warning).toContainText("磁盘空间");
+  await expect(page.locator(".toast-success, .toast-action-btn")).toHaveCount(0);
   expect(probes).toEqual([]);
 });
 
@@ -553,6 +559,8 @@ test("recent jobs reveal only the selected result and explain issues without res
   await page.route(/\/api\/jobs\/\d+$/, r => {
     const id = r.request().url().split("/").pop()!;
     reads.push(id);
+    if (id === "33") return r.fulfill({ json: { ...jobs[0], attention: "incomplete",
+      finished_at: base.started_at, message: "本机记录不完整。已更新 2 条。", result: { receipt_incomplete: true } } });
     const result = id === "31" ? { sources: [{ source_id: "DS-3", error: "检查失败" }] } : { outcome_unknown: true };
     return r.fulfill({ json: { ...jobs.find(j => j.id === Number(id)), message: "记录 " + id,
       log: "<b>按原样显示</b>", result } });
@@ -579,7 +587,13 @@ test("recent jobs reveal only the selected result and explain issues without res
   await expect(detail).toContainText("DS-3");
   await expect(detail).toContainText("定时");
   await expect(detail).not.toContainText("记录 32");
-  expect(reads).toEqual(["32", "31"]);
+  await page.keyboard.press("Escape");
+  await page.locator("#history-attention").click();
+  await panel.locator('[data-job-id="33"]').click();
+  await expect(page.locator("#history-message")).toHaveText("已完成 · 本机记录不完整。已更新 2 条。");
+  await expect(page.locator("#history-meta")).toContainText("不足 1 秒");
+  await expect(page.locator("#history-advice")).toContainText("避免重复提交");
+  expect(reads).toEqual(["32", "31", "33"]);
   expect(writes).toEqual([]);
 });
 

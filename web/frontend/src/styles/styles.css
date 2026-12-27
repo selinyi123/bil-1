@@ -1772,6 +1772,7 @@ html {
 .history-state[data-state="cancelled"] { background: var(--surface-soft); color: var(--foreground-muted); }
 .history-state:is([data-state="error"], [data-state="unknown"]) { background: var(--danger-soft); color: var(--danger); }
 #history-more { display: flex; margin: 4px auto 0; }
+#history-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; }
 #history-detail .confirm-panel { width: min(94vw, 640px); max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; }
 #history-log { max-height: 42dvh; }
 @media (max-width: 900px) {
@@ -5777,7 +5778,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 }
 
 .auto-dock-step-state { white-space: nowrap; }
-.auto-dock-step[data-status="partial"] .auto-dock-step-state { color: var(--warning); }
+.auto-dock-step:is([data-status="partial"], [data-status="incomplete"], [data-status="unknown"]) .auto-dock-step-state { color: var(--warning); }
 .auto-dock-step[data-status="error"] .auto-dock-step-state { color: var(--danger); }
 
 .auto-dock-step[data-status="active"],

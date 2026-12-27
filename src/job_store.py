@@ -89,6 +89,8 @@ def job_attention(state: str, result: dict[str, Any] | None) -> str:
     result = result if isinstance(result, dict) else {}
     if has_unknown_outcome(result):
         return "unknown"
+    if result.get("receipt_incomplete"):
+        return "incomplete"
     if state == "interrupted":
         return "interrupted"
     if result.get("partial_failure"):
@@ -111,7 +113,7 @@ def dumps_result_json(result: dict[str, Any] | None) -> str | None:
         return text
     keep_keys = ("login_phase", "skipped", "joined", "failed", "from_auto", "qrcode_refreshed_at",
                  "partial_failure", "failed_dynamic_id", "partial", "sources_failed", "ack_failed",
-                 "dm_incomplete", "delivery_unconfirmed", "source_id")
+                 "dm_incomplete", "delivery_unconfirmed", "source_id", "receipt_incomplete")
     slim: dict[str, Any] = {"_truncated": True, "keys": sorted(str(k)[:64] for k in result)[:50]}
     for key in keep_keys:
         value = result.get(key)

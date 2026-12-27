@@ -530,8 +530,8 @@ class AutoScheduler:
                     outcome = self._click_and_wait(item["action"], pipeline_index=index)
                     if outcome.get("skipped"):
                         completed.append("skipped")
-                    elif (outcome.get("job") or {}).get("attention") == "partial":
-                        completed.append("partial")
+                    elif (attention := (outcome.get("job") or {}).get("attention")) in {"partial", "incomplete", "unknown"}:
+                        completed.append(attention)
                     else:
                         completed.append("done")
                 except CollisionError:
@@ -542,7 +542,8 @@ class AutoScheduler:
                     kind = getattr(exc, "error_kind", None)
                     completed.append({"business_partial": "partial", "cancelled": "cancelled"}.get(kind, "error"))
                     self._log("warn", f"「{item['label']}」业务结束：{exc}，继续下一项")
-            labels = {"skipped": "已跳过", "partial": "部分完成", "cancelled": "已取消", "error": "失败"}
+            labels = {"skipped": "已跳过", "partial": "部分完成", "cancelled": "已取消", "error": "失败",
+                      "incomplete": "记录不全", "unknown": "待核实"}
             issues = [f"{s['label']}{labels[r]}" for s, r in zip(REFRESH_STEPS, completed) if r in labels]
             summary = "刷新批次已完成" if not issues else "刷新批次结束，" + "，".join(issues)
             self._log("warn" if issues else "info", f"{key} {summary}")

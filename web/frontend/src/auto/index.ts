@@ -99,6 +99,7 @@ export function resolveAutoJobText(status: AutoStatus | null | undefined) {
 const stepLabels = new Map([
   ["pending", "待执行"], ["active", "准备中"], ["waiting", "执行中"], ["done", "已完成"],
   ["skipped", "已跳过"], ["partial", "部分完成"], ["cancelled", "已取消"], ["error", "失败"],
+  ["incomplete", "记录不全"], ["unknown", "待核实"],
 ]);
 
 export function renderAutoPipeline(pipeline: AutoPipeline | null | undefined) {

@@ -189,6 +189,16 @@ export function classifyJobFailure(job: JobStatus) {
       actions: [],
     };
   }
+  if (job.attention === "incomplete") {
+    return {
+      kind: "receipt_incomplete",
+      severity: "warning",
+      title: "本机记录不完整",
+      message: sanitizeUserText(job.message) || "本机记录不完整",
+      hint: "请检查磁盘空间和写入权限，先核对结果，避免重复提交。",
+      actions: [],
+    };
+  }
   return classifyFailureText(job?.message, job?.action, job?.log);
 }
 
@@ -811,6 +821,10 @@ export function showParticipationResult(job: JobStatus) {
     tone = "is-partial";
     icon = "?";
     title = "参与结果待核实";
+  } else if (job.attention === "incomplete") {
+    tone = "is-partial";
+    icon = "!";
+    title = "本机参与记录不完整";
   } else if (allSucceeded) {
     tone = "is-success";
     icon = "✓";
@@ -831,7 +845,7 @@ export function showParticipationResult(job: JobStatus) {
     jobResultSummary.textContent = sanitizeUserText(job.message) || fallback;
   }
   const needsFailureHelp = (job.state === "error" || (joined > 0 && failed > 0) || (joined === 0 && failed > 0));
-  const failure = needsFailureHelp ? classifyJobFailure(job) : null;
+  const failure = needsFailureHelp || job.attention === "incomplete" ? classifyJobFailure(job) : null;
   if (jobResultHint) {
     if (failure?.hint) {
       jobResultHint.hidden = false;
@@ -1220,14 +1234,17 @@ export async function handleJobCompletion(job: JobStatus) {
   }
 
   if (isParticipation && (job.state === "success" || job.state === "error")) {
-    if (job.result?.skipped) {
+    if (job.result?.skipped && job.attention === "incomplete") {
+      showFailureToast(classifyJobFailure(job), job);
+    } else if (job.result?.skipped) {
       if (!job.result?.from_auto) {
         showToast(sanitizeUserText(job.message) || "当前没有可参与活动，已跳过", "info");
       }
     } else {
       showParticipationResult(job);
     }
-  } else if (job.attention === "unknown") {
+  } else if (job.attention === "unknown" || job.attention === "incomplete") {
+    if (isCurrent && job.action === "login" && job.state !== "success") hideQrcodeModal();
     showFailureToast(classifyJobFailure(job), job);
   } else if (refresh && job.attention === "partial") {
     // 面板已显示本批次每步的回执，弹窗会遮住下一步。

@@ -445,7 +445,8 @@ def test_resume_publishes_next_slot_without_replaying_a_missed_triple(monkeypatc
     assert snapshots == ["2026-12-27 14:05:00", "2026-12-27 14:10:00"]
 
 
-def test_refresh_progress_keeps_skipped_and_partial_steps_when_the_next_job_runs(monkeypatch, isolated_home):
+@pytest.mark.parametrize("attention", ["partial", "incomplete", "unknown"])
+def test_refresh_progress_keeps_skipped_and_partial_steps_when_the_next_job_runs(monkeypatch, isolated_home, attention):
     scheduler = AutoScheduler()
     seen = []
 
@@ -457,7 +458,7 @@ def test_refresh_progress_keeps_skipped_and_partial_steps_when_the_next_job_runs
             exc = RuntimeError("部分完成")
             exc.error_kind = "business_partial"
             raise exc
-        return {"skipped": action == "refresh_all", "job": {"state": "success", "attention": "partial"}}
+        return {"skipped": action == "refresh_all", "job": {"state": "success", "attention": attention}}
 
     monkeypatch.setattr(scheduler, "_schedule_auto_snapshot", lambda **kwargs: None)
     monkeypatch.setattr(scheduler, "_click_and_wait", run_step)
@@ -469,7 +470,7 @@ def test_refresh_progress_keeps_skipped_and_partial_steps_when_the_next_job_runs
     ]
     status = scheduler.get_status()
     assert not status["refresh_pipeline"]["active"]
-    assert [s["status"] for s in status["refresh_pipeline"]["steps"]] == ["skipped", "partial", "partial"]
+    assert [s["status"] for s in status["refresh_pipeline"]["steps"]] == ["skipped", "partial", attention]
     assert status["refresh_batch_key"] == "2026-12-27-21"
     assert "跳过" in status["logs"][-1]["message"] and "部分完成" in status["logs"][-1]["message"]
 

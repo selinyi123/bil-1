@@ -9,11 +9,11 @@ import { escapeHtml, sanitizeUserText } from "../utils/text";
 
 export const jobStateLabels: Record<string, string> = {
   idle: "空闲", running: "运行中", success: "已完成", cancelled: "已取消", error: "失败",
-  partial: "部分完成", interrupted: "已中断", unknown: "待核实",
+  partial: "部分完成", interrupted: "已中断", unknown: "待核实", incomplete: "记录不全",
 };
 
 export function jobTone(status: string) {
-  if (status === "partial" || status === "unknown") return "warning";
+  if (status === "partial" || status === "unknown" || status === "incomplete") return "warning";
   if (status === "interrupted" || status === "error") return "error";
   if (status === "running" || status === "success") return status;
   return "idle";

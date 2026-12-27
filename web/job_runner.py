@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 import traceback
@@ -20,6 +21,7 @@ from src.job_store import (
     finish_job,
     get_job,
     get_latest_job,
+    has_unknown_outcome,
     insert_running_job,
     job_attention,
     mark_interrupted_running,
@@ -200,7 +202,6 @@ class JobRunner:
         self._status = JobStatus()
         self._cancel_event: threading.Event | None = None
         self._last_db_flush_at = 0.0
-        self._recovered = False
         self._run_started_mono: float | None = None
         # 仅多账号轮转设置：决定凭据从账号池按 uid 取，还是从当前活跃 cookie 取
         self._capture_uid: int | None = None
@@ -223,13 +224,11 @@ class JobRunner:
         with self._lock:
             if self._status.state == "running" and self._status.id is not None:
                 # 已有进行中任务（极端：recover 被重复调用）则不覆盖
-                self._recovered = True
                 return
             if latest is not None and (
                 self._status.state == "idle" and not self._status.action
             ):
                 self._status = _status_from_row(latest)
-            self._recovered = True
 
     def get_status(self) -> JobStatus:
         with self._lock:
@@ -307,10 +306,8 @@ class JobRunner:
             self._capture_uid = capture_uid
 
         try:
-            # 上次启动时写者锁可能被占用。现在已持锁，新任务尚未入库。
-            if not self._recovered:
-                mark_interrupted_running()
-                self._recovered = True
+            # 只有持有独占写者锁时，才能确认旧的 running 行没有执行者。
+            mark_interrupted_running(message="上次任务未留下完整记录，请先核对实际结果。")
             job_id = insert_running_job(
                 action=action,
                 label=label,
@@ -594,43 +591,37 @@ class JobRunner:
             if progress_total:
                 progress_step = progress_total
 
-        db_ok = False
+        receipt: dict[str, Any] = dict(
+            state=state, message=message, log_summary=log, result=result, error_kind=error_kind,
+            progress_step=progress_step, progress_total=progress_total, finished_at=finished_at,
+        )
+        db_ok = compact = False
         try:
-            db_ok = bool(
-                finish_job(
-                    job_id,
-                    state=state,
-                    message=message,
-                    log_summary=log,
-                    result=result,
-                    error_kind=error_kind,
-                    progress_step=progress_step,
-                    progress_total=progress_total,
-                    finished_at=finished_at,
-                )
-            )
-        except Exception:
-            logger.exception("任务终态写库失败 job_id=%s state=%s", job_id, state)
+            db_ok = finish_job(job_id, **receipt)
+        except Exception as exc:
+            compact = getattr(getattr(exc, "orig", exc), "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+            # SQLite 异常可能包含整条回执和参数，日志只记类型。
+            logger.error("任务记录写入失败 job_id=%s type=%s", job_id, type(exc).__name__)
 
         if not db_ok:
-            # 仅当库内仍为 running 时补救，避免覆盖其它终态
             try:
                 row = get_job(job_id)
-                if row is not None and row.get("state") == "running":
-                    finish_job(
-                        job_id,
-                        state=state,
-                        message=message,
-                        log_summary=log,
-                        result=result,
-                        error_kind=error_kind,
-                        progress_step=progress_step,
-                        progress_total=progress_total,
-                        finished_at=finished_at,
-                    )
-                    db_ok = True
-            except Exception:
-                logger.exception("任务终态回写补救失败 job_id=%s", job_id)
+                if row and row["state"] == state:
+                    db_ok, compact = True, False
+                elif row and row["state"] == "running":
+                    if compact:
+                        # 页数不足时只记终态和风险提示，绝不重新执行平台动作。
+                        flags = {"receipt_incomplete": True}
+                        if has_unknown_outcome(result or {}):
+                            flags["outcome_unknown"] = True
+                        receipt.update(message="本机记录不完整。" + message[:100], log_summary="", result=flags)
+                    db_ok = finish_job(job_id, **receipt)
+            except Exception as exc:
+                logger.error("任务记录仍未确认 job_id=%s type=%s", job_id, type(exc).__name__)
+
+        if not db_ok or compact:
+            result = {**(result or {}), "receipt_incomplete": True}
+            message = "本机记录不完整。" + message
 
         if db_ok:
             try:

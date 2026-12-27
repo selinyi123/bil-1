@@ -416,9 +416,15 @@ def api_current_job() -> dict[str, Any]:
 @app.get("/api/jobs/recent", tags=["stable"])
 def api_recent_jobs(limit: int = Query(30, ge=1, le=50)) -> dict[str, Any]:
     keys = ("id", "action", "label", "state", "source", "account_uid", "started_at", "finished_at")
+    rows = list_recent_jobs(limit)
+    current = runner.get_status()
+    # 只读期间无法写回终态，列表和按编号查询仍须一致。只替换同一编号。
+    for i, row in enumerate(rows):
+        if row["state"] == "running" and current.id == row["id"] and current.state != "running":
+            rows[i] = current.to_dict()
     return {"jobs": redact_obj([
         {**{k: row[k] for k in keys}, "attention": job_attention(row["state"], row["result"])}
-        for row in list_recent_jobs(limit)
+        for row in rows
     ])}
 
 
