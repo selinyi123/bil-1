@@ -9,6 +9,29 @@ import pytest
 from web.activity_service import get_summary
 
 
+def test_overview_drills_into_the_same_visible_rows_and_keeps_imported_titles(isolated_home, monkeypatch):
+    from src.db import init_db
+    from web.activity_service import list_activities
+
+    init_db()
+    base = {"lottery_type": "互动抽奖", "draw_status": "active", "activity_status": "未参加"}
+    rows = [
+        {**base, "dynamic_id": "111111111111111111", "activity_title": "海盐饼干", "prize": "饼干礼盒"},
+        {**base, "dynamic_id": "12", "prizes": [{"description": "图书", "winner_count": "待定"}]},
+        {**base, "dynamic_id": "13", "prizes": [{"description": "鲜花", "winner_count": "3"}]},
+        {**base, "dynamic_id": "14", "skipped": True},
+        {**base, "dynamic_id": "15", "draw_status": "unknown"},
+    ]
+    monkeypatch.setattr("web.activity_service.load_payload", lambda: {"activities": rows})
+    summary = get_summary()
+    result = list_activities()
+    assert summary["total_count"] == result["total"] == 3
+    assert summary["counts"]["active"] == list_activities(draw="active")["total"]
+    assert {row["activity_title"] for row in result["items"]} == {"海盐饼干", "图书", "鲜花 ×3"}
+    assert list_activities(q="礼盒")["total"] == 1
+    assert list_activities(q="海盐")["triple_targets"]["items"][0]["activity_title"] == "海盐饼干"
+
+
 def test_get_summary_counts_are_consistent(isolated_home: Path, tmp_path, monkeypatch) -> None:
     # get_summary 还会读 ds_check_snapshots 等表，没有隔离库时单独跑会因缺表而红
     # （此前只在整套跑、由前面的用例先建好库时才通过）

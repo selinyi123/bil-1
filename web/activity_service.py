@@ -66,10 +66,6 @@ def _load_source_snapshot(source_id: str) -> dict:
     return load_ds_check_dict(source_id) or {}
 
 
-def _activity_title(item: dict) -> str:
-    return _prize_summary(item) or str(item.get("dynamic_id") or "未知活动")
-
-
 def _load_participation_actions(viewer_uid: str | None = None) -> dict[str, dict]:
     latest: dict[str, dict] = {}
     for entry in load_action_entries_for_uid(viewer_uid):
@@ -83,11 +79,14 @@ def _load_participation_actions(viewer_uid: str | None = None) -> dict[str, dict
 
 def _prize_summary(item: dict) -> str:
     prizes = item.get("prizes") or []
-    if not prizes:
+    if not isinstance(prizes, list) or not prizes:
         return ""
     first = prizes[0] if isinstance(prizes[0], dict) else {}
     description = str(first.get("description") or "").strip()
-    count = int(first.get("winner_count") or 0)
+    try:
+        count = max(0, int(first.get("winner_count") or 0))
+    except (TypeError, ValueError, OverflowError):
+        count = 0
     if description and count:
         return f"{description} ×{count}"
     return description or (f"×{count}" if count else "")
@@ -205,15 +204,16 @@ def _normalize_activity(
     heat_missing = not repost_fetched or (
         repost_count == 0 and not item.get("repost_zero_confirmed")
     )
+    prize = _prize_summary(item)
     return {
         "dynamic_id": dynamic_id,
         "source_url": str(item.get("source_url") or ""),
-        "activity_title": _activity_title(item),
+        "activity_title": prize or str(item.get("activity_title") or item.get("prize") or dynamic_id or "未知活动"),
         "lottery_type": str(item.get("lottery_type") or ""),
         "activity_status": activity_status,
         "draw_tag": str(item.get("draw_tag") or ""),
         "draw_status": str(item.get("draw_status") or ""),
-        "prize": _prize_summary(item),
+        "prize": prize or str(item.get("prize") or ""),
         "repost_count": repost_count,
         "repost_fetched": repost_fetched,
         "heat_missing": heat_missing,
@@ -233,14 +233,6 @@ def _normalize_activity(
     }
 
 
-def _participatable_stored(item: dict) -> bool:
-    return (
-        isinstance(item, dict)
-        and not item.get("skipped")
-        and not is_charging_lottery_activity(item)
-    )
-
-
 def _load_activities_payload() -> dict:
     """纯读活动库；过期活动在响应里派生为已结束，**不写库**（SPEC §8 不变量 #14）。
 
@@ -254,22 +246,21 @@ def get_summary() -> dict[str, Any]:
     enriched = _load_activities_payload()
     viewer_uid = participation_uid()
     participations = load_participations_for_uid(viewer_uid)
-    activities = [
-        item for item in (enriched.get("activities") or []) if _participatable_stored(item)
-    ]
     status_counts = {"已结束": 0, "已参加": 0, "未参加": 0}
     draw_counts = {"active": 0, "ended": 0}
-    for item in activities:
+    for item in enriched.get("activities") or []:
+        if not isinstance(item, dict):
+            continue
         dynamic_id = str(item.get("dynamic_id") or "")
         status = _resolve_activity_status(
             item, participations.get(dynamic_id), viewer_uid=viewer_uid
         )
-        if status in status_counts:
-            status_counts[status] += 1
-        if str(item.get("draw_status") or "") == "ended":
-            draw_counts["ended"] += 1
-        else:
-            draw_counts["active"] += 1
+        if not _should_list_activity(item, status, _can_participate(item, status)):
+            continue
+        status_counts[status] += 1
+        draw = str(item.get("draw_status") or "")
+        if draw in draw_counts:
+            draw_counts[draw] += 1
 
     sources: list[dict[str, Any]] = []
     for source_id, _path in DS_OUTPUTS.items():
@@ -294,7 +285,7 @@ def get_summary() -> dict[str, Any]:
     last_pipeline = get_last_pipeline_persisted()
     return {
         "enriched_at": enriched.get("updated_at") or enriched.get("enriched_at"),
-        "total_count": len(activities),
+        "total_count": sum(status_counts.values()),
         "new_count": last_pipeline["persisted_count"],
         "last_pipeline_sync": last_pipeline,
         "user_status_counts": status_counts,
