@@ -15,7 +15,7 @@ from src.bilibili_auth import resolve_effective_uid
 from src.job_store import get_job
 from src.log_redact import redact_obj, redact_text
 from web.account_service import get_account_profile
-from web.api_errors import AppError, ErrorCode
+from web.api_errors import AppError, require_matching_uid
 from web.auto_config import (
     ACTION_LABELS,
     ALLOWED_CLICK_ACTIONS,
@@ -534,6 +534,8 @@ class AutoScheduler:
                 self._set_pipeline(active=True, step_index=index, waiting=False)
                 try:
                     self._click_and_wait(action, pipeline_index=index)
+                except CollisionError:
+                    raise
                 except Exception as exc:
                     if _is_hard_failure(exc):
                         raise
@@ -666,10 +668,10 @@ class AutoScheduler:
 
         try:
             # 轮转时必须查轮转到的号：活跃号的登录态与本次要用的身份无关
-            validate_job_prerequisites(action, get_account_profile(rotate_to_uid))
+            account = get_account_profile(rotate_to_uid)
+            validate_job_prerequisites(action, account)
             effective_uid = rotate_to_uid if rotate_to_uid is not None else resolve_effective_uid()
-            if effective_uid is None:
-                raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
+            effective_uid = require_matching_uid(account, effective_uid, None)
         except AppError as exc:
             self._log("warn", f"跳过「{label}」：{exc}（本次调度不执行）")
             return {"skipped": True, "message": str(exc), "job": None}

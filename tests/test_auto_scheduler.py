@@ -250,7 +250,25 @@ def test_collision_skips_slot_instead_of_stopping_scheduler() -> None:
     assert scheduler._status.state != "fatal"
     assert scheduler._status.fatal_error in (None, "")
     assert key in scheduler._done_refresh  # 本槽跳过，不在同一小时内反复重试
+    runner.is_running.assert_called_once_with()  # 首步撞车后不能继续后两步
+    assert scheduler._status.refresh_batch_key is None
+    assert "跳过" in scheduler._status.message
     runner.cancel.assert_not_called()  # 绝不取消对方正在跑的任务
+
+
+@pytest.mark.parametrize("rotated", [None, 999002])
+def test_scheduler_rejects_a_different_uid_after_account_probe(rotated, isolated_home):
+    runner = MagicMock()
+    runner.is_running.return_value = False
+    runner.get_status.return_value = JobStatus()
+    runner.try_start.return_value = None
+    scheduler = AutoScheduler(job_runner=runner)
+    with patch("web.auto_scheduler.get_account_profile", return_value={"logged_in": True, "mid": 999001}), patch(
+        "web.auto_scheduler.resolve_effective_uid", return_value=999002
+    ):
+        result = scheduler._click_and_wait("check_prize", rotate_to_uid=rotated)
+    runner.try_start.assert_not_called()
+    assert result["skipped"] and "切换" in result["message"]
 
 
 def test_collision_in_triple_slot_skips_without_stopping() -> None:
