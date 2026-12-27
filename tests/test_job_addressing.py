@@ -102,6 +102,29 @@ def test_recovery_cannot_interrupt_another_writer(isolated_home):
     assert other.get_status().id == job_id
 
 
+def test_expired_receipt_cannot_cancel_a_new_job_after_a_week_away(isolated_home, monkeypatch):
+    from src.db.engine import reset_engine_for_tests
+    from src.db.schema import init_db
+    from src.job_store import get_job
+    from web.job_runner import JobRunner
+
+    old = insert_running_job(action="login", label="旧登录", source="ui", params={}, now=1)
+    finish_job(old, state="success", message="完成", log_summary="旧记录", finished_at=2)
+    JobRunner().recover_on_startup()
+    assert get_job(old) is None
+    reset_engine_for_tests()
+    init_db()
+    new = insert_running_job(action="login", label="新登录", source="ui", params={})
+    monkeypatch.setattr(runner, "_status", JobStatus(id=new, action="login", label="新登录", state="running"))
+    cancel = threading.Event()
+    monkeypatch.setattr(runner, "_cancel_event", cancel)
+    client = TestClient(app)
+    response = client.post(f"/api/jobs/cancel?job_id={old}")
+    assert (new > old, response.status_code, cancel.is_set()) == (True, 409, False)
+    assert client.get(f"/api/jobs/{old}").status_code == 404
+    assert client.get(f"/api/jobs/{new}").json()["label"] == "新登录"
+
+
 def test_cancel_and_qr_are_bound_to_running_login(isolated_home, monkeypatch):
     current = JobStatus(id=22, action="login", state="running")
     monkeypatch.setattr(runner, "_status", current)

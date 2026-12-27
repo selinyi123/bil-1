@@ -143,7 +143,13 @@ def insert_running_job(
 ) -> int:
     ts = int(now if now is not None else time.time())
     with session_scope() as session:
+        # 先写后读，编号与回执同一事务。不能仅依赖 SQLite 清表后会重用的 ROWID。
+        session.execute(text("UPDATE job_counter SET last_id = last_id + 1 WHERE id = 1"))
+        job_id = session.execute(text("SELECT last_id FROM job_counter WHERE id = 1")).scalar_one_or_none()
+        if type(job_id) is not int or not 0 < job_id < 2**53:
+            raise RuntimeError("无法分配有效的任务编号")
         row = JobRow(
+            id=job_id,
             action=action,
             label=label,
             state="running",
@@ -161,10 +167,7 @@ def insert_running_job(
             finished_at=None,
         )
         session.add(row)
-        session.flush()
-        if row.id is None:
-            raise RuntimeError("插入 jobs 行失败：未获得 id")
-        return int(row.id)
+        return job_id
 
 
 def update_job_progress(

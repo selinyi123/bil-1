@@ -221,6 +221,15 @@ class DrawReminderSnapshotRow(SQLModel, table=True):
     updated_at: int = 0
 
 
+class JobCounterRow(SQLModel, table=True):
+    """仅保留已分配的最大任务编号，任务历史过期时不能复用旧回执。"""
+
+    __tablename__ = "job_counter"
+
+    id: int = Field(default=1, primary_key=True)
+    last_id: int = 0
+
+
 class JobRow(SQLModel, table=True):
     __tablename__ = "jobs"
     __table_args__ = (

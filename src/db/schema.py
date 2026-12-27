@@ -7,12 +7,12 @@ from sqlalchemy import text
 from sqlmodel import Session, SQLModel, select
 
 from src.db.engine import db_path, get_engine
-from src.db.models import CleanupOwnershipRow, ParticipationActionRow, SchemaMeta
+from src.db.models import CleanupOwnershipRow, JobCounterRow, ParticipationActionRow, SchemaMeta
 
 # 确保全部表注册到 metadata
 from src.db import models as _models  # noqa: F401
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _JOB_V2_COLUMNS: tuple[tuple[str, str], ...] = (
     ("label", "TEXT NOT NULL DEFAULT ''"),
@@ -89,11 +89,27 @@ def migrate_v4_to_v5(session: Session) -> None:
             record_ownership(session, row.uid, row.dynamic_id, actions, legacy=legacy)
 
 
+def migrate_v5_to_v6(session: Session) -> None:
+    """先保存最大编号，启动恢复随后可能清空七天前的所有任务。"""
+    JobCounterRow.__table__.create(session.connection(), checkfirst=True)
+    session.execute(text(
+        "INSERT INTO job_counter (id, last_id) VALUES (1, :last_id) "
+        "ON CONFLICT(id) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)"
+    ), {"last_id": _highest_job_id(session)})
+
+
+def _highest_job_id(session: Session) -> int:
+    if not _session_table_exists(session, "jobs"):
+        return 0
+    return session.execute(text("SELECT COALESCE(MAX(id), 0) FROM jobs")).scalar_one()
+
+
 _MIGRATIONS: dict[int, Callable[[Session], None]] = {
     1: migrate_v1_to_v2,
     2: migrate_v2_to_v3,
     3: migrate_v3_to_v4,
     4: migrate_v4_to_v5,
+    5: migrate_v5_to_v6,
 }
 
 
@@ -149,6 +165,7 @@ def init_db() -> None:
         SQLModel.metadata.create_all(engine)
         with Session(engine) as session:
             session.add(SchemaMeta(id=1, version=SCHEMA_VERSION))
+            session.add(JobCounterRow())
             session.commit()
         return
 
@@ -158,7 +175,7 @@ def init_db() -> None:
             # 异常态：meta 表存在但无记录。若已有业务表则说明是元数据损坏的
             # 旧库——fail-closed 拒绝启动，绝不把旧库错误标记为最新版本；
             # 若确认无任何业务表（真全新库/半初始化）→ 正常补齐并建表。
-            for table in ("jobs", "activities", "participation_actions", "cleanup_ownership"):
+            for table in ("jobs", "job_counter", "activities", "participation_actions", "cleanup_ownership"):
                 if _session_table_exists(session, table):
                     raise RuntimeError(
                         f"数据库 schema_meta 元数据缺失但存在业务表（{table}），"
@@ -167,6 +184,7 @@ def init_db() -> None:
                         "请备份 data 文件夹后删除 binggo.db 再启动，"
                         "或先安装最新版 Release 后重试。"
                     )
+            migrate_v5_to_v6(session)
             session.add(SchemaMeta(id=1, version=SCHEMA_VERSION))
             session.commit()
         else:
@@ -174,6 +192,10 @@ def init_db() -> None:
             if current > SCHEMA_VERSION:
                 # 未来版本：在任何写操作之前拒绝打开
                 raise _schema_newer_than_code_error(current)
+            if current >= 6:
+                counter = session.get(JobCounterRow, 1) if _session_table_exists(session, "job_counter") else None
+                if counter is None or type(counter.last_id) is not int or counter.last_id < _highest_job_id(session):
+                    raise RuntimeError("任务编号记录缺失或损坏，无法安全启动。请保留原库并检查备份。")
             while current < SCHEMA_VERSION:
                 migrate = _MIGRATIONS.get(current)
                 if migrate is None:
