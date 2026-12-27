@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -75,6 +76,60 @@ def test_notify_placeholders_stay_in_scope_and_account_removal_clears_private_fi
     assert account_pool.remove_account(B)
     assert not saved.exists() and not (pool / f"{B}.participate_enhance.json").exists()
     assert client.get(api).json()["config"]["channels"] == channel("****")["channels"]
+
+
+def test_removal_without_active_marker_still_clears_matching_legacy_cookie(pool):
+    app_paths.active_uid_file().unlink()
+    assert account_pool.remove_account(B)
+    assert not app_paths.cookie_file().exists()
+    assert account_pool.get_active_uid() is None
+
+
+@pytest.mark.parametrize("locked", ["active", "cookies.txt", f"{B}.txt", f"{B}.notify.json"])
+def test_failed_account_removal_preserves_the_whole_account(pool, monkeypatch, locked):
+    from src.config_files import save_config_json
+
+    save_config_json("notify.json", {"keywords": ["乙"]}, B)
+    save_config_json("participate_enhance.json", {"topic": "乙"}, B)
+    assert account_pool.set_account_proxy(B, "http://127.0.0.1:8888")
+    original = {path: path.read_bytes() for path in [*pool.iterdir(), app_paths.cookie_file()]}
+    unlink = Path.unlink
+
+    def fail_one(path, *args, **kwargs):
+        if path.name == locked and path in original:
+            raise PermissionError
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", fail_one)
+        assert not account_pool.remove_account(B)
+    assert account_pool.get_active_uid() == B
+    assert all(path.read_bytes() == content for path, content in original.items())
+    assert account_pool.remove_account(B)
+    assert account_pool.list_accounts() == [{"uid": A, "active": False}]
+
+
+def test_failed_recovery_does_not_reactivate_an_account_without_its_settings(pool, monkeypatch):
+    from src.config_files import save_config_json
+
+    save_config_json("notify.json", {"keywords": ["乙"]}, B)
+    save_config_json("participate_enhance.json", {"topic": "乙"}, B)
+    unlink = Path.unlink
+
+    def fail_late(path, *args, **kwargs):
+        if path == pool / f"{B}.participate_enhance.json":
+            raise PermissionError
+        return unlink(path, *args, **kwargs)
+
+    def no_restore(*args):
+        raise PermissionError
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", fail_late)
+        m.setattr(account_pool, "write_bytes_secret", no_restore)
+        response = client.delete(f"/api/accounts/{B}")
+    assert response.status_code == 500 and "回滚失败" in response.text
+    assert account_pool.get_active_uid() is None
 
 
 def test_settings_roundtrip_masks_channel_urls_and_nonstandard_key_spelling(pool):

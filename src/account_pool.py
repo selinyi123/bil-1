@@ -229,20 +229,35 @@ def remove_account(uid: int) -> bool:
     from src.config_files import ALLOWED_NAMES, config_json_path
 
     with _lock:
-        account_path = _accounts_dir() / f"{int(uid)}.txt"
+        uid = int(uid)
+        account_path = _accounts_dir() / f"{uid}.txt"
         if not account_path.exists():
             return False
+        paths = []
+        is_active = _read_active_uid_locked() == uid
+        if is_active:
+            paths.append(_active_path())
+        if is_active or parse_cookie_uid(read_cookie_file(_cookie_path()) or "") == uid:
+            paths.append(_cookie_path())
+        paths.extend((account_path, _account_meta_path(uid)))
+        paths.extend(config_json_path(name, uid) for name in sorted(ALLOWED_NAMES))
+        # 避免删除失败时留下仍会执行任务、却已切回共享通知渠道的账号。
+        removed: dict[Path, bytes] = {}
         try:
-            for name in ALLOWED_NAMES:
-                config_json_path(name, int(uid)).unlink(missing_ok=True)
-            _account_meta_path(uid).unlink(missing_ok=True)
-            account_path.unlink()
+            for path in paths:
+                try:
+                    content = path.read_bytes()
+                except FileNotFoundError:
+                    continue
+                path.unlink()
+                removed[path] = content
         except OSError:
+            for path, content in reversed(removed.items()):
+                try:
+                    write_bytes_secret(path, content)
+                except OSError as exc:
+                    raise RuntimeError("账号文件回滚失败，请检查本机文件权限和账号配置") from exc
             return False
-        active_uid = _read_active_uid_locked()
-        if active_uid == int(uid):
-            _cookie_path().unlink(missing_ok=True)
-            _active_path().unlink(missing_ok=True)
         return True
 
 

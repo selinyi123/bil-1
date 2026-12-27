@@ -285,7 +285,11 @@ def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
 def api_remove_account(uid: int) -> dict[str, Any]:
     from src.account_pool import accounts_dir_has, remove_account
 
-    if not remove_account(uid):
+    try:
+        removed = remove_account(uid)
+    except RuntimeError as exc:
+        raise AppError(ErrorCode.INTERNAL, str(exc)) from exc
+    if not removed:
         if accounts_dir_has(uid):
             raise AppError(ErrorCode.INTERNAL, "未能移除全部账号文件，请检查目录权限后重试")
         raise AppError(ErrorCode.NOT_FOUND, f"账号 {uid} 不存在")
