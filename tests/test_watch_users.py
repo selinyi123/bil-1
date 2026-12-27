@@ -239,3 +239,23 @@ def test_collect_forward_links_no_pub_ts_all_skipped() -> None:
     )
     assert links == []
     assert stats.get("skipped_no_pub_ts") == 1
+
+
+def test_web_roundtrip_preserves_adjacent_large_mids(isolated_home, monkeypatch) -> None:
+    from contextlib import nullcontext
+    from fastapi.testclient import TestClient
+    from web.app import app
+
+    monkeypatch.setattr("web.app.get_account_profile", lambda: {"logged_in": True})
+    monkeypatch.setattr("src.watch_users.resolve_watch_user_name", lambda client, mid: str(mid))
+    monkeypatch.setattr("src.watch_users.BilibiliClient", nullcontext)
+    client = TestClient(app)
+    mids = ["9007199254740992", "9007199254740993"]
+    for mid in mids:
+        row = client.post("/api/watch-users", json={"mid": mid})
+        assert row.json()["user"]["mid"] == mid
+    assert [u["mid"] for u in client.get("/api/watch-users").json()["users"]] == mids
+    assert client.delete(f"/api/watch-users/{mids[1]}").status_code == 200
+    assert [u["mid"] for u in client.get("/api/watch-users").json()["users"]] == mids[:1]
+    for value in (True, 9007199254740992.0, "99999999999999999999999"):
+        assert client.post("/api/watch-users", json={"mid": value}).status_code == 400

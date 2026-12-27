@@ -164,15 +164,11 @@ export function playOverviewEnter() {
 }
 
 export function flashActivityRows(dynamicIds: Array<string | number>) {
-  dynamicIds.forEach((dynamicId) => {
-    if (!dynamicId) return;
-    document.querySelectorAll(`[data-dynamic-id="${dynamicId}"]`).forEach((el) => {
-      el.classList.add("row-flash");
-      el.querySelector(".badge")?.classList.add("is-badge-pop");
-      window.setTimeout(() => {
-        el.classList.remove("row-flash");
-        el.querySelector(".badge")?.classList.remove("is-badge-pop");
-      }, 1800);
-    });
+  if (!dynamicIds.length || prefersReducedMotion()) return;
+  const targets = new Set(dynamicIds.filter(Boolean).map(String));
+  document.querySelectorAll<HTMLElement>("[data-dynamic-id]").forEach((el) => {
+    if (!targets.has(el.dataset.dynamicId || "")) return;
+    replay(el, "row-flash", 1800);
+    replay(el.querySelector(".badge"), "is-badge-pop", 1800);
   });
 }

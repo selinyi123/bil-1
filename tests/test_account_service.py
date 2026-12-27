@@ -16,12 +16,13 @@ def test_profile_from_network_error_uses_cookie_and_cache(monkeypatch) -> None:
     monkeypatch.setattr("web.account_service.resolve_effective_uid", lambda: 12345)
     monkeypatch.setattr(
         "web.account_service._load_account_cache",
-        lambda uid: {"uname": "cached_user", "mid": 999},
+        lambda uid: {"uname": "cached_user", "mid": 12345},
     )
     profile = _profile_from_network_error(RuntimeError("网络请求失败: handshake timed out"))
     assert profile["network_error"] is True
     assert profile["cookie_saved"] is True
-    assert profile["mid"] == 999
+    assert profile["mid"] == 12345
+    assert profile["expired"] is False
     assert profile["uname"] == "cached_user"
     assert "B 站" in profile["message"]
 
@@ -39,6 +40,41 @@ def test_profile_from_network_error_cache_keyed_by_current_uid(monkeypatch) -> N
     # 缓存无当前账号记录 → 不展示任何他人资料
     assert profile["mid"] == 12345
     assert profile["uname"] == ""
+
+
+def test_unverified_account_never_copies_another_profile_or_grants_access(isolated_home, monkeypatch):
+    from web.api_errors import AppError, require_login
+    import pytest
+
+    monkeypatch.setattr("web.account_service.has_login_cookie", lambda: True)
+    monkeypatch.setattr("web.account_service.resolve_effective_uid", lambda: 111)
+    monkeypatch.setattr("web.account_service._load_account_cache", lambda uid: {"mid": 222, "uname": "other"})
+    with patch("web.account_service.BilibiliClient") as client:
+        nav = client.return_value.__enter__.return_value.request_json
+        for reply in ({"code": -352}, {"code": 0, "data": {}},
+                      {"code": 0, "data": {"isLogin": True, "mid": 222}}):
+            nav.return_value = reply
+            profile = get_account_profile()
+            assert profile["network_error"] and not profile["expired"]
+            assert profile["mid"] == 111 and not profile["uname"]
+            with pytest.raises(AppError) as error:
+                require_login(profile)
+            assert error.value.status_code == 503
+        for reply in ({"code": -101}, {"code": 0, "data": {"isLogin": False}}):
+            nav.return_value = reply
+            profile = get_account_profile()
+            assert profile["expired"] and not profile["logged_in"]
+
+
+def test_rotation_network_failure_keeps_requested_identity(isolated_home, monkeypatch):
+    from src.account_context import AccountContext
+    monkeypatch.setattr("web.account_service.resolve_effective_uid", lambda: 111)
+    monkeypatch.setattr("src.account_context.capture_account_context_for_uid",
+                        lambda **kw: AccountContext(uid=222, cookie="", csrf=""))
+    with patch("web.account_service.BilibiliClient", side_effect=RuntimeError("offline")):
+        profile = get_account_profile(222)
+    assert profile.get("network_error") and profile["mid"] == 222
+    assert not profile["logged_in"] and not profile["expired"]
 
 
 def test_api_code_handles_non_numeric() -> None:

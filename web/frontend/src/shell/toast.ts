@@ -9,6 +9,7 @@ export const TOAST_META = {
   success: { title: "执行成功", icon: "✓" },
   error: { title: "执行失败", icon: "!" },
   info: { title: "提示", icon: "i" },
+  warning: { title: "请留意", icon: "⚠" },
   running: { title: "执行中", icon: "…" },
 };
 

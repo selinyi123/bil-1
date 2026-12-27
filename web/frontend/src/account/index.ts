@@ -13,6 +13,7 @@ import { prefersReducedMotion } from "../utils/motion";
 import { escapeHtml, safeUrl, sanitizeUserText } from "../utils/text";
 import { renderWatchUsersPanel, updateWatchUserFormState } from "../watch/index";
 import type { WatchData } from "../watch/index";
+import type { ApiError } from "../types";
 
 interface AtAlert {
   increased?: boolean;
@@ -91,16 +92,15 @@ export function renderSetupChecklist() {
   const llmTested = isLlmTested();
   return `
     <div class="setup-checklist">
-      <span class="setup-pill ${loggedIn ? "ok" : "warn"}"><span class="setup-pill-dot" aria-hidden="true"></span>账号${loggedIn ? "已登录" : "未登录"}</span>
+      <span class="setup-pill ${loggedIn && !state.account?.network_error ? "ok" : "warn"}"><span class="setup-pill-dot" aria-hidden="true"></span>账号${state.account?.network_error ? "待确认" : loggedIn ? "已登录" : "未登录"}</span>
       <span class="setup-pill ${llmOk ? "ok" : "warn"}"><span class="setup-pill-dot" aria-hidden="true"></span>LLM${llmOk ? "已配置" : "未配置"}</span>
       <span class="setup-pill ${llmTested ? "ok" : "warn"}"><span class="setup-pill-dot" aria-hidden="true"></span>连接${llmTested ? "已通过" : "未测试"}</span>
     </div>`;
 }
 
 export function getAccountHeroTone(account: AccountData | null | undefined): "offline" | "warn" | "ready" {
-  if (!account?.logged_in) {
-    return account?.network_error && account?.cookie_saved ? "offline" : "warn";
-  }
+  if (account?.network_error) return "offline";
+  if (!account?.logged_in) return "warn";
   if (isSetupComplete()) return "ready";
   return "warn";
 }
@@ -124,6 +124,7 @@ export function renderAccountAvatarWrap(account: AccountData | null | undefined,
 }
 
 export function renderAccountStatusLabel(account: AccountData) {
+  if (account.network_error) return "暂时离线，显示上次确认的资料";
   if (isSetupComplete()) return "已就绪";
   if (account.expired) return "需重新扫码登录";
   if (!isLlmConfigured()) return "请完成 LLM 配置";
@@ -373,7 +374,7 @@ function renderAccountViewsInner(account: AccountData) {
   if (!loggedIn) {
     const networkError = Boolean(account.network_error);
     const cookieSaved = Boolean(account.cookie_saved);
-    const title = networkError && cookieSaved ? "暂时无法连接 B 站" : "未登录";
+    const title = networkError ? "账号状态暂时无法确认" : "未登录";
     const subtitle = networkError && cookieSaved && account.mid
       ? `UID ${escapeHtml(account.mid)} · 本地 Cookie 已保存`
       : "";
@@ -386,7 +387,7 @@ function renderAccountViewsInner(account: AccountData) {
           ${subtitle ? `<p class="caption">${subtitle}</p>` : ""}
           <p>${escapeHtml(account.message || "请使用侧边栏扫码登录")}</p>
           ${renderSetupChecklist()}
-          <span class="account-status warn">${networkError && cookieSaved ? "网络恢复后点击「刷新账号」" : "需完成登录、LLM 配置与连接测试"}</span>
+          <span class="account-status warn">${networkError ? "网络恢复后点击「刷新账号」" : "需完成登录、LLM 配置与连接测试"}</span>
         </div>
       </div>`;
     if (accountHero) {
@@ -395,10 +396,10 @@ function renderAccountViewsInner(account: AccountData) {
       accountHero.innerHTML = emptyHtml;
     }
     if (sidebarAccountCard) {
-      const sidebarName = networkError && cookieSaved
-        ? (account.uname || `UID ${account.mid || "—"}`)
+      const sidebarName = networkError
+        ? (account.uname || (account.mid ? `UID ${account.mid}` : "账号待确认"))
         : "未登录";
-      const sidebarSub = networkError && cookieSaved ? "网络异常" : "扫码登录后开始";
+      const sidebarSub = networkError ? "状态待确认" : "扫码登录后开始";
       sidebarAccountCard.innerHTML = `
         <div class="sidebar-account-mini is-${tone}" title="${escapeHtml(account.message || "请扫码登录")}">
           ${renderAccountAvatarWrap(account)}
@@ -464,7 +465,7 @@ function renderAccountViewsInner(account: AccountData) {
         ${renderAccountAvatarWrap(account)}
         <div class="sidebar-account-text sidebar-fade">
           <p class="sidebar-account-name">${escapeHtml(account.uname || "B站用户")}</p>
-          <p class="sidebar-account-sub">UID ${escapeHtml(account.mid || "—")}</p>
+          <p class="sidebar-account-sub">UID ${escapeHtml(account.mid || "—")}${account.network_error ? " · 待确认" : ""}</p>
         </div>
       </div>`;
   }
@@ -473,41 +474,50 @@ function renderAccountViewsInner(account: AccountData) {
   renderOnboardingPanel();
 }
 
-export async function loadAccount() {
-  try {
-    const account = await fetchJSON<AccountData>("/api/account", { timeoutMs: 12000 });
-    renderAccountViews(account);
-    return account;
-  } catch (error) {
-    const message = sanitizeUserText((error as { message?: unknown })?.message || error) || "账号信息加载失败，请稍后重试";
-    const account = {
-      logged_in: false,
-      expired: true,
-      message,
-      uname: "",
-      face: "",
-      mid: null,
-      following: null,
-      dynamic_count: null,
-      unread_messages: null,
-      unread_at: null,
-      extras_loading: false,
-    };
-    renderAccountViews(account);
-    return account;
-  }
+let accountGeneration = 0;
+
+export function invalidateAccount() {
+  accountGeneration++;
+  renderAccountViews({ logged_in: false, expired: false, message: "正在确认账号…" });
 }
 
-export async function loadAccountExtras() {
-  if (!state.account?.logged_in) return null;
+export async function loadAccount(): Promise<AccountData> {
+  const seq = ++accountGeneration;
+  const previous = state.account as AccountData | null;
+  let account: AccountData;
+  try {
+    account = await fetchJSON<AccountData>("/api/account", { timeoutMs: 12000 });
+    if (typeof account?.logged_in !== "boolean") throw new Error("账号响应无效");
+    if (account.network_error && account.mid && String(account.mid) === String(previous?.mid) && previous?.logged_in) {
+      account = { ...previous, network_error: true, message: account.message, extras_loading: false };
+    }
+  } catch (error) {
+    const { httpStatus, code, message } = error as ApiError;
+    const expired = httpStatus === 401 || code === "AUTH_REQUIRED";
+    account = {
+      ...(expired ? {} : previous || {}),
+      logged_in: !expired && Boolean(previous?.logged_in),
+      expired, network_error: !expired, extras_loading: false,
+      message: sanitizeUserText(message) || "账号信息加载失败，请稍后重试",
+    };
+  }
+  if (seq !== accountGeneration) return (state.account as AccountData) || {};
+  renderAccountViews(account);
+  return account;
+}
+
+export async function loadAccountExtras(): Promise<AccountData | null> {
+  if (!state.account?.logged_in || state.account.network_error) return null;
+  const seq = accountGeneration;
   try {
     const extras = await fetchJSON<AccountData>("/api/account/extras", { timeoutMs: 15000 });
+    if (seq !== accountGeneration) return null;
     const merged = { ...state.account, ...extras };
     renderAccountViews(merged);
     maybeShowAtUnreadAlert(merged);
     return merged;
   } catch {
-    if (state.account?.logged_in) {
+    if (seq === accountGeneration && state.account?.logged_in) {
       renderAccountViews({ ...state.account, extras_loading: false });
     }
     return null;
@@ -515,29 +525,16 @@ export async function loadAccountExtras() {
 }
 
 export async function logoutAccount() {
-  // 与 fetchJSON 对齐：解析契约错误，避免把整段 JSON 丢给 toast
-  await fetchJSON("/api/logout", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-  });
-  try {
-    await loadAccount();
-  } catch (error) {
-    renderAccountViews({
-      logged_in: false,
-      expired: true,
-      message: "请重新扫码登录",
-      uname: "",
-      face: "",
-      mid: null,
-      following: null,
-      dynamic_count: null,
-      unread_messages: null,
-      unread_at: null,
-    });
+  await fetchJSON("/api/logout", { method: "POST" });
+  invalidateAccount();
+  const account = await loadAccount();
+  if (account.logged_in) {
+    showToast("仍检测到登录身份", "warning", "请检查环境变量中的账号配置");
+  } else {
+    showToast("已退出登录", "success", "本地 Cookie 已清除，请重新扫码登录");
   }
-  showToast("已退出登录", "success", "本地 Cookie 已清除，请重新扫码登录");
 }
+
 
 export function closeLogoutConfirmModal() {
   closeAppConfirm();

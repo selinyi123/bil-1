@@ -131,15 +131,19 @@ def _save_account_cache(uid: int | None, profile: dict[str, Any]) -> None:
         pass
 
 
-def _profile_from_network_error(exc: RuntimeError) -> dict[str, Any]:
+def _profile_from_network_error(exc: RuntimeError, uid: int | None = None) -> dict[str, Any]:
     profile = _empty_profile(friendly_network_error(str(exc)))
+    profile["expired"] = False
     profile["cookie_saved"] = True
     profile["network_error"] = True
-    uid = resolve_effective_uid()
+    if uid is None:
+        uid = resolve_effective_uid()
     if uid:
         profile["mid"] = uid
     cached = _load_account_cache(uid)
-    for key in ("uname", "face", "following", "dynamic_count", "mid"):
+    if cached.get("mid") is not None and str(cached["mid"]) != str(uid):
+        return profile
+    for key in ("uname", "face", "following", "dynamic_count"):
         if cached.get(key) is not None:
             profile[key] = cached[key]
     return profile
@@ -208,13 +212,21 @@ def get_account_profile(uid: int | None = None) -> dict[str, Any]:
                 referer="https://www.bilibili.com",
                 retries=0,
             )
+            if not isinstance(nav_payload, dict):
+                raise RuntimeError("账号接口返回异常")
             code = _api_code(nav_payload)
-            data = nav_payload.get("data") or {}
-            is_login = bool(data.get("isLogin"))
-            if code == -101 or not is_login:
+            data = nav_payload.get("data")
+            data = data if isinstance(data, dict) else {}
+            if code == -101 or (code == 0 and data.get("isLogin") is False):
                 return _empty_profile("Cookie 已过期，请重新扫码登录")
-
-            mid = int(data.get("mid") or 0) or None
+            if code != 0 or data.get("isLogin") is not True:
+                raise RuntimeError("暂时无法确认账号状态")
+            mid_text = str(data.get("mid") or "")
+            expected = uid if uid is not None else resolve_effective_uid()
+            if (not mid_text.isdecimal() or len(mid_text) > 19 or int(mid_text) <= 0
+                    or (expected is not None and int(mid_text) != expected)):
+                raise RuntimeError("账号身份暂时无法核实")
+            mid = int(mid_text)
             profile: dict[str, Any] = {
                 "logged_in": True,
                 "expired": False,
@@ -242,14 +254,14 @@ def get_account_profile(uid: int | None = None) -> dict[str, Any]:
                     stat = stat_payload.get("data") or {}
                     profile["following"] = int(stat.get("following") or 0)
                     profile["dynamic_count"] = int(stat.get("dynamic_count") or 0)
-            except RuntimeError:
+            except (RuntimeError, TypeError, ValueError, AttributeError):
                 pass
 
             _save_account_cache(mid, profile)
             return profile
     except RuntimeError as exc:
-        if has_login_cookie():
-            return _profile_from_network_error(exc)
+        if uid is not None or has_login_cookie():
+            return _profile_from_network_error(exc, uid)
         return _empty_profile(friendly_network_error(str(exc)))
 
 

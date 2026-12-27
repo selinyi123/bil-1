@@ -4,8 +4,8 @@
 import { state } from "../state";
 import type { JobStatus } from "../types";
 import { fetchJSON } from "../api/client";
-import { isLlmConfigured, requireSetup, scrollToLlmSettings, syncProjectState } from "../account/index";
-import { buildActivityFilterJobParams, loadActivities, loadSummary, renderTripleParticipateBar } from "../activities/index";
+import { invalidateAccount, isLlmConfigured, requireSetup, scrollToLlmSettings, syncProjectState } from "../account/index";
+import { buildActivityFilterJobParams, canUseTripleTargets, loadActivities, loadSummary, renderTripleParticipateBar } from "../activities/index";
 import { ACTION_LABELS, COMMENT_OPTIONAL_PATTERNS, FORWARD_REQUIRED_ACTIONS, INTERACT_REQUIRED_ACTIONS, JOB_RESULT_AUTO_DISMISS_MS, JOB_RESULT_EXIT_MS, PARTICIPATE_ACTIVE_KEYWORDS, PARTICIPATE_DONE_KEYWORDS, PARTICIPATE_FAIL_KEYWORDS, PARTICIPATE_PENDING_KEYWORDS, PARTICIPATE_STEP_LABELS, REFRESH_ALL_DS_COUNT, REFRESH_ALL_PIPELINE, REFRESH_ALL_PIPELINE_SUBSTEPS, REFRESH_WATCH_PIPELINE, RESERVE_REQUIRED_ACTIONS, RESERVE_STEP_LABELS, SYNC_TOAST_ACTIONS, jobLog, jobMessage, jobResultActions, jobResultBanner, jobResultBody, jobResultEyebrow, jobResultHint, jobResultIcon, jobResultProgress, jobResultSummary, jobResultTitle, logDock, logDockBadge, logDockPanel, logDockToggle, progressBanner, progressChip, progressDetail, progressFill, progressFillGlow, progressLabel, progressPercent, progressPercentSuffix, progressRing, progressSteps, progressTrack, qrcodeClose, qrcodeFrame, qrcodeImg, qrcodeModal, qrcodeOverlay, qrcodeOverlayIcon, qrcodeOverlayText, qrcodeStatus, qrcodeTitle, sidebarLoginBtn } from "../dom";
 import { startRealtime } from "../realtime/sse";
 import { confirmRefreshAll } from "../shell/confirm";
@@ -1064,8 +1064,15 @@ export function calcJobProgressPercent(job: JobStatus) {
 export function setButtonsDisabled(disabled: boolean) {
   document.querySelectorAll("[data-action], [data-extra-tool], [data-source-setting-action], [data-settings-action]").forEach((button) => {
     const el = button as HTMLElement & { disabled: boolean };
-    el.disabled = disabled;
-    el.setAttribute("aria-disabled", String(disabled));
+    if (disabled && !el.disabled) el.dataset.jobLocked = "true";
+    if (disabled) el.disabled = true;
+    else if (el.dataset.jobLocked) {
+      el.disabled = false;
+      delete el.dataset.jobLocked;
+    }
+    if (el.dataset.action === "participate_triple") el.disabled = disabled || !canUseTripleTargets();
+    if (el instanceof HTMLButtonElement) el.removeAttribute("aria-disabled");
+    else el.setAttribute("aria-disabled", String(el.disabled));
     if (disabled) {
       el.title = el.dataset.originalTitle || el.title || "任务运行中，暂不可用";
     }
@@ -1277,6 +1284,7 @@ export async function handleJobCompletion(job: JobStatus) {
   }
 
   const finishedDynamicIds = collectFinishedDynamicIds(job);
+  if (job.action === "login" && job.state === "success") invalidateAccount();
   try {
     await loadSummary();
     await syncProjectState();
@@ -1296,8 +1304,12 @@ export async function handleJobCompletion(job: JobStatus) {
   if (job.action === "participate_triple") {
     renderTripleParticipateBar(state.tripleTargets);
   }
-  flashActivityRows(finishedDynamicIds);
   if (job.action === "login" && job.state === "success") hideQrcodeModal(false);
+  try {
+    flashActivityRows(finishedDynamicIds);
+  } catch {
+    // 动效失败不影响任务收尾。
+  }
 }
 
 export function bindActionButtons() {
@@ -1310,6 +1322,7 @@ export function bindActionButtons() {
       if (button.dataset.dynamicId) params.dynamic_id = button.dataset.dynamicId;
       if (button.dataset.sourceId) params.source_id = button.dataset.sourceId;
       if (action === "participate_triple") {
+        if (!canUseTripleTargets()) return;
         Object.assign(params, buildActivityFilterJobParams());
       }
       if (action === "participate") {

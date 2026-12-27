@@ -6745,6 +6745,11 @@ body.job-running .main-shell .topbar {
   background: rgba(120, 40, 40, 0.96);
 }
 
+.toast-warning {
+  background: #754314;
+  color: #fff7e7;
+}
+
 .toast-running {
   background: rgba(58, 58, 56, 0.96);
 }

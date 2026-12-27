@@ -22,6 +22,7 @@ class ErrorCode(StrEnum):
     VALIDATION_ERROR = "VALIDATION_ERROR"
     UNSUPPORTED_ACTION = "UNSUPPORTED_ACTION"
     AUTH_REQUIRED = "AUTH_REQUIRED"
+    ACCOUNT_UNVERIFIED = "ACCOUNT_UNVERIFIED"
     LLM_NOT_READY = "LLM_NOT_READY"
     NOT_FOUND = "NOT_FOUND"
     JOB_BUSY = "JOB_BUSY"
@@ -34,6 +35,7 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.VALIDATION_ERROR: 400,
     ErrorCode.UNSUPPORTED_ACTION: 400,
     ErrorCode.AUTH_REQUIRED: 401,
+    ErrorCode.ACCOUNT_UNVERIFIED: 503,
     ErrorCode.LLM_NOT_READY: 401,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.JOB_BUSY: 409,
@@ -102,6 +104,8 @@ def error_response(
 
 
 def require_login(account: dict[str, Any], *, message: str = "请先扫码登录后再执行此操作") -> None:
+    if account.get("network_error"):
+        raise AppError(ErrorCode.ACCOUNT_UNVERIFIED, "暂时无法核实账号，请在网络恢复后刷新账号")
     if not account.get("logged_in"):
         raise AppError(ErrorCode.AUTH_REQUIRED, message)
 

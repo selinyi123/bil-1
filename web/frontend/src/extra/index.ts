@@ -1,7 +1,7 @@
 // 新功能前端面板：账号池 / 参与增强配置 / 通知配置 / 任务工具（中奖深检、清理）/ 运行日志
 import { fetchJSON } from "../api/client";
 import { loadActivities, loadSummary } from "../activities/index";
-import { loadAccount } from "../account/index";
+import { invalidateAccount, loadAccount } from "../account/index";
 import { accountHero } from "../dom";
 import { startJob } from "../jobs/index";
 import { openAppConfirm as rawOpenAppConfirm } from "../shell/confirm";
@@ -61,6 +61,7 @@ function asInt(value: unknown): number | null {
 }
 
 async function refreshAccountScopedViews(): Promise<void> {
+  invalidateAccount();
   await loadAccount();
   // summary / activities / triple_targets 都带当前 uid 语义，切号后必须一起换上下文。
   await Promise.all([loadSummary(), loadActivities()]);
@@ -80,12 +81,9 @@ export async function renderAccountPool(): Promise<void> {
     panel.className = "panel account-pool";
     accountHero?.after(panel);
   }
-  let data: { accounts?: Array<{ uid: number; active: boolean }>; active_uid?: number | null };
+  let data: { accounts?: Array<{ uid: string | number; active: boolean }> };
   try {
-    data = await fetchJSON<{
-      accounts: Array<{ uid: number; active: boolean }>;
-      active_uid: number | null;
-    }>("/api/accounts", { timeoutMs: 10000 });
+    data = await fetchJSON<typeof data>("/api/accounts", { timeoutMs: 10000 });
   } catch {
     return; // 兼容老版本后端无此 API
   }
@@ -121,7 +119,8 @@ export async function renderAccountPool(): Promise<void> {
   panel.querySelectorAll<HTMLButtonElement>("[data-pool-switch]").forEach((btn) => {
     btn.addEventListener("click", () => {
       void withBusy(btn, async () => {
-        const uid = Number(btn.dataset.poolSwitch);
+        const uid = btn.dataset.poolSwitch;
+        if (!uid || !/^\d+$/.test(uid)) return;
         try {
           await fetchJSON("/api/accounts/switch", {
             method: "POST",

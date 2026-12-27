@@ -202,9 +202,16 @@ def custom_openapi() -> dict[str, Any]:
 app.openapi = custom_openapi  # type: ignore[method-assign]
 
 
+def _browser_id(value: int | None) -> int | str | None:
+    """兼容已有数字字段，JS 无法无损解析的编号使用十进制字符串。"""
+    return str(value) if isinstance(value, int) and value >= 2**53 else value
+
+
 @app.get("/api/watch-users", tags=["stable"])
 def api_watch_users() -> dict[str, Any]:
     payload = get_watch_users_payload(ensure_seeded=False)
+    for user in payload["users"]:
+        user["mid"] = _browser_id(user["mid"])
     now = int(time.time())
     last_synced_at = get_watch_last_synced_at()
     window_start, window_end = compute_sync_window(now=now, last_synced_at=last_synced_at)
@@ -227,7 +234,7 @@ def api_add_watch_user(request: WatchUserRequest) -> dict[str, Any]:
     except OSError as exc:
         raise AppError(ErrorCode.INTERNAL, f"保存监控用户失败：{exc}") from exc
     name_fallback = str(request.mid) == user.name
-    return {"ok": True, "user": user.to_dict(), "name_fallback": name_fallback}
+    return {"ok": True, "user": {**user.to_dict(), "mid": _browser_id(user.mid)}, "name_fallback": name_fallback}
 
 
 @app.delete("/api/watch-users/{mid}", tags=["stable"])
@@ -247,7 +254,8 @@ def api_remove_watch_user(mid: int) -> OkResponse:
 
 @app.get("/api/account", tags=["stable"])
 def api_account() -> dict[str, Any]:
-    return get_account_profile()
+    account = get_account_profile()
+    return {**account, "mid": _browser_id(account.get("mid"))}
 
 
 @app.get("/api/accounts", tags=["account"])
@@ -257,8 +265,8 @@ def api_accounts() -> dict[str, Any]:
     # 遗留账号收养已挪到 `_bootstrap_user_data()`（SPEC §8 #14：GET 不写库）
     return {
         "ok": True,
-        "accounts": list_accounts(),
-        "active_uid": get_active_uid(),
+        "accounts": [{**a, "uid": _browser_id(a["uid"])} for a in list_accounts()],
+        "active_uid": _browser_id(get_active_uid()),
     }
 
 
@@ -277,7 +285,7 @@ def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
                 "检测到 BILI_COOKIE 环境变量覆盖账号身份，无法切换账号（请清除环境变量后重试）",
             )
         raise AppError(ErrorCode.NOT_FOUND, f"账号 {request.uid} 不存在")
-    return {"ok": True, "active_uid": request.uid}
+    return {"ok": True, "active_uid": _browser_id(request.uid)}
 
 
 @app.delete("/api/accounts/{uid}", tags=["account"])

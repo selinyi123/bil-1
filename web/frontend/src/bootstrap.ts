@@ -107,7 +107,9 @@ sidebarRefreshBtn?.addEventListener("click", async () => {
     const merged = (await loadAccountExtras()) || account;
     await loadSettings();
     await renderAccountPool().catch(() => {});
-    if (!(merged as any)?.at_alert?.increased) {
+    if (merged?.network_error) {
+      showToast("暂时无法核实账号", "warning", "请在网络恢复后刷新账号");
+    } else if (!(merged as any)?.at_alert?.increased && merged?.logged_in) {
       showToast("状态已同步", "success");
     }
   } catch (error) {

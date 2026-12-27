@@ -219,8 +219,6 @@ export function renderActivities(payload: ActivitiesPayload) {
     loadActivities();
   });
   bindActionButtons();
-  const preview = resolveTripleTargets(payload);
-  if (preview) applyTripleTargets(preview);
 }
 
 export async function loadSummary() {
@@ -294,9 +292,10 @@ export function renderTripleParticipateBar(data: TripleTargetsData | null | unde
   const labelEl = document.getElementById("triple-participate-btn-label");
   if (!btn || !targetsEl || !labelEl) return;
   const btnEl = btn as HTMLButtonElement;
+  btnEl.removeAttribute("aria-disabled");
 
-  const count = Number(data?.count) || 0;
   const items = (data?.items || []) as TripleTargetItem[];
+  const count = items.length;
   const jobRunning = document.body.classList.contains("job-running");
   const setupOk = isSetupComplete();
 
@@ -316,6 +315,14 @@ export function renderTripleParticipateBar(data: TripleTargetsData | null | unde
   if (!setupOk) {
     if (descEl) descEl.textContent = "完成登录与 LLM 配置后，可一键并行参与最多 3 个活动";
     targetsEl.innerHTML = `<span class="triple-participate-empty">需先完成登录与 LLM 配置</span>`;
+    btnEl.disabled = true;
+    labelEl.textContent = "三连参与";
+    return;
+  }
+
+  if (!data) {
+    if (descEl) descEl.textContent = "正在更新候选活动…";
+    targetsEl.replaceChildren();
     btnEl.disabled = true;
     labelEl.textContent = "三连参与";
     return;
@@ -368,7 +375,7 @@ export function buildActivityFilterJobParams() {
 }
 
 export function getActiveFilterKey() {
-  return JSON.stringify(state.filters);
+  return JSON.stringify([state.account?.mid, state.filters]);
 }
 
 export function computeTripleTargetsFromItems(items: ActivityItem[] | null | undefined) {
@@ -398,50 +405,47 @@ export function resolveTripleTargets(payload: ActivitiesPayload) {
   return null;
 }
 
-export function applyTripleTargets(data: TripleTargetsData | null) {
-  state.tripleTargets = data || { count: 0, limit: 3, items: [] };
-  state.tripleFilterKey = getActiveFilterKey();
-  renderTripleParticipateBar(state.tripleTargets);
+let searchTimer: number | null = null;
+
+export function canUseTripleTargets() {
+  return isSetupComplete() && state.tripleTargets.items.length > 0 && state.tripleFilterKey === getActiveFilterKey();
 }
 
-export async function loadTripleTargets() {
-  try {
-    const query = buildActivityFilterQueryParams().toString();
-    const url = query ? `/api/activities/triple-targets?${query}` : "/api/activities/triple-targets";
-    const data = await fetchJSON<TripleTargetsData>(url);
-    applyTripleTargets(data);
-  } catch {
-    applyTripleTargets({ count: 0, limit: 3, items: [] });
-  }
+function invalidateTripleTargets() {
+  state.tripleTargets = { count: 0, limit: 3, items: [] };
+  state.tripleFilterKey = "";
+  renderTripleParticipateBar(null);
 }
 
 export async function loadActivities() {
+  window.clearTimeout(searchTimer ?? undefined);
   const seq = ++activitiesLoadSeq;
-  renderActivitiesLoading();
   const filterKey = getActiveFilterKey();
-  const params = new URLSearchParams({
-    page: String(state.page),
-    page_size: String(state.pageSize),
-  });
-  buildActivityFilterQueryParams().forEach((value, key) => params.set(key, value));
+  const isCurrent = () => seq === activitiesLoadSeq && filterKey === getActiveFilterKey();
+  const filters = buildActivityFilterQueryParams();
+  const params = new URLSearchParams(filters);
+  params.set("page", String(state.page));
+  params.set("page_size", String(state.pageSize));
+  invalidateTripleTargets();
+  renderActivitiesLoading();
   try {
-    const payload = await fetchJSON<ActivitiesPayload>(`/api/activities?${params.toString()}`);
-    if (seq !== activitiesLoadSeq) return; // 过期响应丢弃
+    const payload = await fetchJSON<ActivitiesPayload>(`/api/activities?${params}`);
+    if (!isCurrent()) return;
     renderActivities(payload);
-    const preview = resolveTripleTargets(payload);
-    if (preview) {
-      applyTripleTargets(preview);
-    } else {
-      await loadTripleTargets();
-    }
-    if (state.tripleFilterKey !== filterKey) {
-      await loadTripleTargets();
-    }
+    const preview = resolveTripleTargets(payload) ?? await fetchJSON<TripleTargetsData>(
+      filters.size ? `/api/activities/triple-targets?${filters}` : "/api/activities/triple-targets"
+    );
+    if (!isCurrent()) return;
+    state.tripleTargets = preview;
+    state.tripleFilterKey = filterKey;
+    renderTripleParticipateBar(preview);
   } catch (error) {
-    if (seq !== activitiesLoadSeq) return; // 过期失败也丢弃
+    if (!isCurrent()) return;
+    renderTripleParticipateBar(state.tripleTargets);
     renderActivitiesError(error instanceof Error ? error.message || error : error);
   }
 }
+
 
 export function bindFilterPills() {
   document.querySelectorAll("[data-filter-type]").forEach((button) => {
@@ -489,12 +493,12 @@ export function bindFilterPills() {
   });
   const filterQ = document.getElementById("filter-q");
   if (!filterQ) return;
-  let searchTimer: number | null = null;
   filterQ.addEventListener("input", () => {
     window.clearTimeout(searchTimer ?? undefined);
+    state.page = 1;
+    state.filters.q = (filterQ as HTMLInputElement).value.trim();
+    invalidateTripleTargets();
     searchTimer = window.setTimeout(() => {
-      state.page = 1;
-      state.filters.q = (filterQ as HTMLInputElement).value.trim();
       loadActivities();
     }, 320);
   });

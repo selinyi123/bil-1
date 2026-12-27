@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class WatchUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    mid: int = Field(..., gt=0)
+    mid: int = Field(..., gt=0, le=2**63 - 1)
 
     @field_validator("mid", mode="before")
     @classmethod
@@ -16,8 +16,8 @@ class WatchUserRequest(BaseModel):
             if not text.isdigit():
                 raise ValueError("MID 无效")
             return int(text)
-        if isinstance(value, int):
+        if type(value) is int:
             return value
-        if isinstance(value, float) and value.is_integer():
+        if isinstance(value, float) and value.is_integer() and value < 2**53:
             return int(value)
         raise ValueError("MID 无效")
