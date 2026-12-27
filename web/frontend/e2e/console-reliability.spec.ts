@@ -719,6 +719,11 @@ test("account overrides use independent forms and cleanup follows the saved part
   const local = panel.locator('[data-scope="account"]');
   const restore = panel.locator("[data-reset-override]");
   await expect(local).toContainText("999001");
+  await page.setViewportSize({ width: 320, height: 640 });
+  const endpoints = panel.locator('[data-channel-field="url"], [data-channel-field="webhook"]');
+  await expect(endpoints).toHaveCount(3);
+  expect(await endpoints.evaluateAll(fields => fields.every(el => el.getAttribute("type") === "password"))).toBe(true);
+  expect(await endpoints.first().evaluate(el => el.clientWidth)).toBeLessThanOrEqual(await rules.evaluate(el => el.clientWidth));
   await local.click();
   await rules.fill("本账号测试");
   await panel.locator('[data-extra-save="notify"]').click();
@@ -732,7 +737,9 @@ test("account overrides use independent forms and cleanup follows the saved part
   await enhance.locator("#enh-partition-name").fill("账号专属分区");
   await enhance.locator('[data-extra-save="enhance"]').click();
   await expect(page.locator("#cleanup-partition-name")).toHaveValue("账号专属分区");
+  await expect(page.locator(".toast-success")).toHaveCount(1);
   await page.reload();
+  await page.locator("#sidebar-toggle").click();
   await page.locator('[data-section="settings"]').click();
   await expect(local).toHaveAttribute("aria-pressed", "true");
   await expect(rules).toHaveValue("本账号测试");

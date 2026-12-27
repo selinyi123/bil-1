@@ -191,7 +191,7 @@ function buildEnhancePanel(): HTMLDivElement {
         <p class="section-desc">随机评论过滤 / @好友 / 带话题 / 乱序 / 随机延迟 / 关注分区。是否随机借用评论由上方「参与文案」模式统一控制。</p>
       </div>
     </div>
-    <div class="extra-mode-tabs" style="padding: 0 20px;">
+    <div class="extra-mode-tabs">
       <button type="button" class="extra-mode-tab is-active" data-enhance-mode="form">常用设置</button>
       <button type="button" class="extra-mode-tab" data-enhance-mode="json">高级 JSON</button>
     </div>
@@ -228,9 +228,9 @@ function buildEnhancePanel(): HTMLDivElement {
       <p class="extra-form-hint">@ 用户必须填写 <code>uid:昵称</code>；只填 UID 会被拒绝，避免保存后执行时静默失效。高级 JSON 中的 <code>copy_chat.enabled</code> 仅为旧配置兼容，不再是第二个运行期开关。</p>
     </div>
     <div class="extra-config-body" data-enhance-json hidden>
-      <textarea class="extra-config-textarea" spellcheck="false" rows="14" placeholder="加载中…"></textarea>
+      <textarea class="extra-config-textarea" aria-label="参与增强配置 JSON" spellcheck="false" rows="14" placeholder="加载中…"></textarea>
     </div>
-    <div class="settings-panel-foot" style="padding: 0 20px 20px; gap: 10px; flex-wrap: wrap;">
+    <div class="settings-panel-foot">
       <p class="extra-form-hint" data-extra-load-error hidden style="flex: 1 1 100%; margin: 0;"></p>
       <button type="button" class="btn btn-secondary btn-pill" data-extra-reload="enhance" hidden>重新加载</button>
       <button type="button" class="btn btn-primary btn-pill" data-extra-save="enhance">保存配置</button>
@@ -309,7 +309,7 @@ const CHANNEL_SCHEMA: Array<{
   { key: "sct", label: "Server酱³", fields: [{ key: "sendkey", label: "SendKey", secret: true }] },
   { key: "coolpush", label: "酷推", fields: [{ key: "key", label: "Key", secret: true }, { key: "mode", label: "Mode" }] },
   { key: "bark", label: "Bark", fields: [{ key: "push", label: "Push Key", secret: true }, { key: "sound", label: "铃声" }] },
-  { key: "pushdeer", label: "PushDeer", fields: [{ key: "url", label: "Server URL" }, { key: "pushkey", label: "PushKey", secret: true }] },
+  { key: "pushdeer", label: "PushDeer", fields: [{ key: "url", label: "Server URL", secret: true }, { key: "pushkey", label: "PushKey", secret: true }] },
   { key: "telegram", label: "Telegram", fields: [{ key: "bot_token", label: "Bot Token", secret: true }, { key: "chat_id", label: "Chat ID" }] },
   { key: "dingtalk", label: "钉钉", fields: [{ key: "token", label: "Token", secret: true }, { key: "secret", label: "加签密钥", secret: true }] },
   { key: "qywx_app", label: "企业微信(应用)", fields: [{ key: "corpid", label: "CorpID" }, { key: "secret", label: "Secret", secret: true }, { key: "agentid", label: "AgentID" }, { key: "touser", label: "接收人" }] },
@@ -318,8 +318,8 @@ const CHANNEL_SCHEMA: Array<{
   { key: "pushplus", label: "PushPlus", fields: [{ key: "token", label: "Token", secret: true }, { key: "topic", label: "群组编码" }] },
   { key: "qmsg", label: "Qmsg", fields: [{ key: "key", label: "Key", secret: true }, { key: "qq", label: "QQ" }, { key: "socket", label: "Socket" }] },
   { key: "email", label: "邮件", fields: [{ key: "host", label: "SMTP 主机" }, { key: "port", label: "端口", type: "number" }, { key: "user", label: "用户名" }, { key: "pass", label: "密码", secret: true }, { key: "to", label: "收件人" }] },
-  { key: "gotify", label: "Gotify", fields: [{ key: "url", label: "Server URL" }, { key: "appkey", label: "AppKey", secret: true }] },
-  { key: "feishu", label: "飞书", fields: [{ key: "webhook", label: "Webhook" }, { key: "secret", label: "加签密钥", secret: true }] },
+  { key: "gotify", label: "Gotify", fields: [{ key: "url", label: "Server URL", secret: true }, { key: "appkey", label: "AppKey", secret: true }] },
+  { key: "feishu", label: "飞书", fields: [{ key: "webhook", label: "Webhook", secret: true }, { key: "secret", label: "加签密钥", secret: true }] },
 ];
 
 function buildNotifyPanel(): HTMLDivElement {
@@ -343,10 +343,10 @@ function buildNotifyPanel(): HTMLDivElement {
     <div class="settings-panel-head">
       <div class="settings-panel-intro">
         <h2 class="section-title">通知推送配置</h2>
-        <p class="section-desc">中奖深检命中关键词后推送。已保存凭据只回显 ****，凭据输入框默认隐藏内容；主动清空后保存才会清除。</p>
+        <p class="section-desc">中奖深检命中关键词后推送。已保存的凭据和渠道地址显示为 ****。保留占位符可沿用原值，清空后保存可移除。</p>
       </div>
     </div>
-    <div class="extra-mode-tabs" style="padding: 0 20px;">
+    <div class="extra-mode-tabs">
       <button type="button" class="extra-mode-tab is-active" data-notify-mode="form">渠道设置</button>
       <button type="button" class="extra-mode-tab" data-notify-mode="json">高级 JSON</button>
     </div>
@@ -362,9 +362,9 @@ function buildNotifyPanel(): HTMLDivElement {
       <p class="extra-form-hint">任选渠道填写即可，未填写的渠道自动跳过；全部为空则仅记录不推送。表单保存会保留当前前端不认识的后端新字段。</p>
     </div>
     <div class="extra-config-body" data-notify-json hidden>
-      <textarea class="extra-config-textarea" spellcheck="false" rows="14" placeholder="加载中…"></textarea>
+      <textarea class="extra-config-textarea" aria-label="通知配置 JSON" spellcheck="false" rows="14" placeholder="加载中…"></textarea>
     </div>
-    <div class="settings-panel-foot" style="padding: 0 20px 20px; gap: 10px; flex-wrap: wrap;">
+    <div class="settings-panel-foot">
       <p class="extra-form-hint" data-extra-load-error hidden style="flex: 1 1 100%; margin: 0;"></p>
       <button type="button" class="btn btn-secondary btn-pill" data-extra-reload="notify" hidden>重新加载</button>
       <button type="button" class="btn btn-primary btn-pill" data-extra-save="notify">保存配置</button>

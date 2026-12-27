@@ -61,6 +61,11 @@ export function showToast(message: string, type = "info", detail = "", actions: 
       action?.onClick?.();
     });
   });
+  if (type === "success" && !actions.length && window.matchMedia("(max-width: 520px)").matches) {
+    toastStack.querySelectorAll(".toast-success").forEach(previous => {
+      if (!previous.querySelector(".toast-action-btn")) previous.remove();
+    });
+  }
   toastStack.appendChild(toast);
   window.setTimeout(() => {
     toast.classList.add("toast-hide");
