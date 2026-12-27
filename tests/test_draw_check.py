@@ -80,7 +80,7 @@ def test_check_prize_draw_hits_and_pushes(monkeypatch) -> None:
     monkeypatch.setattr(
         draw_check,
         "send_notify",
-        lambda title, desp="": sent_payloads.append((title, desp)) or {"sent": ["sct"], "skipped": []},
+        lambda title, desp="", **_: sent_payloads.append((title, desp)) or {"sent": ["sct"], "skipped": []},
     )
 
     result = check_prize_draw(None)
@@ -107,7 +107,7 @@ def test_check_prize_draw_explicit_empty_keywords_disables_detection(monkeypatch
     monkeypatch.setattr(
         draw_check,
         "send_notify",
-        lambda title, desp="": sent.append(title) or {"sent": ["sct"], "skipped": []},
+        lambda title, desp="", **_: sent.append(title) or {"sent": ["sct"], "skipped": []},
     )
 
     result = check_prize_draw(None, keywords=[])
@@ -123,7 +123,7 @@ def test_check_prize_draw_no_hits_no_push(monkeypatch) -> None:
 
     monkeypatch.setattr(draw_check, "list_feed", lambda client, msg_type: ([], {}))
     monkeypatch.setattr(draw_check, "list_dm_sessions", lambda client, size: [])
-    monkeypatch.setattr(draw_check, "send_notify", lambda title, desp="": sent.append(title) or {"sent": [], "skipped": []})
+    monkeypatch.setattr(draw_check, "send_notify", lambda title, desp="", **_: sent.append(title) or {"sent": [], "skipped": []})
 
     result = check_prize_draw(None)
     assert result["total"] == 0
@@ -172,7 +172,7 @@ def _make_dm_harness(monkeypatch, *, send_result, mark_side_effect=None):
     monkeypatch.setattr(
         draw_check,
         "send_notify",
-        lambda title, desp="": sent.append((title, desp)) or send_result,
+        lambda title, desp="", **_: sent.append((title, desp)) or send_result,
     )
     return marked, sent
 

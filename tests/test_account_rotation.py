@@ -518,6 +518,17 @@ def test_shared_enhance_fingerprint_warns_under_rotation(
     assert "@ 好友" in logs and "话题" in logs
 
 
+def test_one_account_with_independent_settings_no_longer_shares_global_mentions(isolated_home, monkeypatch):
+    from src.config_files import save_config_json
+
+    _enhance(monkeypatch, topic="共享话题")
+    save_config_json("participate_enhance.json", {"topic": "另一个话题"}, UID_B)
+    scheduler = _scheduler_with_pool(monkeypatch, [UID_A, UID_B], {UID_A: "http://a", UID_B: "http://b"})
+    status = scheduler.start(rotate_accounts=True)
+    scheduler.stop()
+    assert not any("话题标签" in item["message"] for item in status["logs"])
+
+
 def test_no_enhance_warning_when_nothing_is_shared(isolated_home: Path, monkeypatch) -> None:
     _enhance(monkeypatch)
     scheduler = _scheduler_with_pool(

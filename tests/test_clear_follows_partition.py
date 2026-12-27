@@ -73,6 +73,23 @@ class _ShrinkingPartitionClient:
         return False
 
 
+def test_cleanup_uses_only_its_own_saved_partition_and_refuses_stale_confirmation(isolated_home):
+    from src.clear_follows import clear_follows
+    from src.config_files import config_json_path, save_config_json
+
+    name = "participate_enhance.json"
+    for uid, label in ((None, "shared"), (42, "my-group")):
+        save_config_json(name, {"partition": {"name": label, "enabled": True}}, uid)
+    client = _ShrinkingPartitionClient([1, 2])
+    assert clear_follows(client)["partition_name"] == "my-group"
+    with pytest.raises(ValueError, match="分区已变化"):
+        clear_follows(client, dry_run=False, expected_partition="shared")
+    config_json_path(name, 42).write_bytes(b"{")
+    with pytest.raises(ValueError, match="无法读取"):
+        clear_follows(client, dry_run=False)
+    assert not client.page_requests
+
+
 def test_partition_members_are_read_fully_before_unfollowing(seed_cleanup_ownership) -> None:
     """>50 人分区必须全部取关，不能因分页集合收缩而跳过整批成员。"""
     from src.clear_follows import clear_follows

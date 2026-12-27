@@ -68,7 +68,7 @@ def secret_file_paths() -> list[Path]:
     paths = [app_paths.cookie_file(), app_paths.llm_env_file()]
     paths.extend(app_paths.config_dir() / name for name in sorted(SECRET_FILENAMES - {"cookies.txt", "llm.env"}))
     paths.extend(path for path in app_paths.accounts_dir().glob("*")
-                 if path.stem.isdecimal() and path.suffix in {".txt", ".json"})
+                 if path.name.partition(".")[0].isdecimal() and path.suffix in {".txt", ".json"})
     return paths
 
 

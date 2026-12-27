@@ -60,6 +60,7 @@ class _ClearFollowsParams(BaseModel):
     max_days: int | None = Field(default=None, ge=1, le=365)
     delete_dynamic: bool | None = None
     white_list: str | None = None
+    expected_partition: str | None = Field(default=None, min_length=1)
     dry_run: bool | None = Field(default=None, strict=True)
 
 

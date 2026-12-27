@@ -58,8 +58,36 @@ def inbox(isolated_home, monkeypatch):
     inbox = Inbox()
     monkeypatch.setattr("web.actions.BilibiliClient", lambda **kwargs: inbox)
     monkeypatch.setattr(draw_check, "send_notify",
-                        lambda title, desp: inbox.sent.append(desp) or {"sent": ["sct"]})
+                        lambda title, desp, **_: inbox.sent.append(desp) or {"sent": ["sct"]})
     return inbox
+
+
+def test_rotated_prize_check_freezes_its_own_keywords_and_delivery_channels(isolated_home, monkeypatch):
+    from src import notify
+    from src.account_context import AccountContext
+    from src.config_files import save_config_json
+
+    context = AccountContext(uid=202, cookie="", csrf="")
+    monkeypatch.setattr("web.app.resolve_effective_uid", lambda: 101)
+    box = Inbox()
+    box.at = [{"item": {"source_content": "仅限乙的提醒"}}]
+    save_config_json("notify.json", {"keywords": ["仅限甲"], "channels": {"mock": {"name": "共享"}}})
+    save_config_json("notify.json", {"keywords": ["仅限乙"], "channels": {"mock": {"name": "乙"}}}, 202)
+    delivered = []
+    monkeypatch.setattr(notify, "_CHANNEL_HANDLERS", {"mock": lambda cfg, *_: delivered.append(cfg["name"]) or "mock"})
+    monkeypatch.setattr("web.actions.BilibiliClient", lambda **kwargs: box)
+    original = box.request_json
+
+    def replace_file(*args, **kwargs):
+        save_config_json("notify.json", {"keywords": [], "channels": {"mock": {"name": "新配置"}}}, 202)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(box, "request_json", replace_file)
+    result = run_action("check_prize", account_context=context)
+    assert result["result"]["total"] == 1
+    assert delivered == ["乙"]
+    assert run_action("check_prize", account_context=context)["result"]["total"] == 0
+    assert delivered == ["乙"]
 
 
 def test_saved_keywords_override_defaults_and_can_disable_detection(inbox):

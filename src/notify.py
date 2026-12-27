@@ -44,7 +44,7 @@ from typing import Any
 import httpx
 
 from src.app_paths import config_dir
-from src.config_files import load_json_cached, reset_json_cache
+from src.config_files import load_json_cached, read_config_file, reset_json_cache
 
 _TIMEOUT = 10.0
 
@@ -77,22 +77,19 @@ def _config_path() -> Path:
     return config_dir() / "notify.json"
 
 
-def load_notify_config() -> dict:
+def load_notify_config(account_uid: int | None = None) -> dict:
+    if account_uid is not None:
+        config = read_config_file("notify.json", account_uid)
+        if config is None:
+            config = read_config_file("notify.json") or {}
+        if type(config.get("enabled", True)) is not bool or not isinstance(config.get("channels", {}), dict):
+            raise ValueError("通知配置中的开关或渠道无效")
+        return config
     return load_json_cached(_config_path())
 
 
 def reset_notify_config_cache() -> None:
     reset_json_cache()
-
-
-def _channels() -> dict:
-    cfg = load_notify_config()
-    channels = cfg.get("channels") or {}
-    return channels if isinstance(channels, dict) else {}
-
-
-def _enabled() -> bool:
-    return bool(load_notify_config().get("enabled", True))
 
 
 # ---------------------------------------------------------------------------
@@ -428,14 +425,16 @@ _CHANNEL_HANDLERS = {
 ALL_CHANNEL_NAMES = tuple(_CHANNEL_HANDLERS.keys())
 
 
-def send_notify(title: str, desp: str = "") -> dict[str, Any]:
+def send_notify(title: str, desp: str = "", *, config: dict | None = None) -> dict[str, Any]:
     """并发发送到全部已配置渠道。
 
     返回 {"sent": [渠道名...], "skipped": [渠道名...]}。
     """
-    if not _enabled():
+    if config is None:
+        config = load_notify_config()
+    channels = config.get("channels")
+    if not config.get("enabled", True) or not isinstance(channels, dict):
         return {"sent": [], "skipped": []}
-    channels = _channels()
     sent: list[str] = []
     skipped: list[str] = []
 

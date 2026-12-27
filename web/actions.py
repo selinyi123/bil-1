@@ -371,8 +371,22 @@ def run_action(
     cancel_event: threading.Event | None = None,
     account_context: AccountContext | None = None,
 ) -> dict[str, Any]:
+    from src.participate_enhance import bind_account_enhance
+
     params = params or {}
     reject_participation_preview(action, params)
+    uid = account_context.uid if account_context and action in {"participate", "participate_triple"} else None
+    with bind_account_enhance(uid):
+        return _run_action(action, params, on_progress, cancel_event, account_context)
+
+
+def _run_action(
+    action: str,
+    params: dict[str, Any],
+    on_progress: ProgressCallback | None,
+    cancel_event: threading.Event | None,
+    account_context: AccountContext | None,
+) -> dict[str, Any]:
     progress = on_progress or _noop_progress
     log_lines: list[str] = []
     _raise_if_cancelled(cancel_event)
@@ -1237,12 +1251,15 @@ def run_action(
 
     if action == "check_prize":
         from src.draw_check import _build_desp, check_prize_draw
+        from src.notify import load_notify_config
 
         progress(step=1, total=2, message="正在深检未读消息…")
         push = _parse_bool(params.get("push"), default=True)
+        uid = account_context.uid if account_context else None
+        config = load_notify_config(uid)
         with BilibiliClient(account_context=account_context) as client:
             result = check_prize_draw(
-                client, push=push, account_uid=account_context.uid if account_context else None,
+                client, push=push, account_uid=uid, config=config,
             )
         total = result["total"]
         delivered = result["delivered"]
@@ -1295,6 +1312,7 @@ def run_action(
                 max_days=int(params.get("max_days") or 30),
                 delete_dynamic=_parse_bool(params.get("delete_dynamic"), default=True),
                 white_list=str(params.get("white_list") or ""),
+                expected_partition=params.get("expected_partition"),
                 dry_run=dry_run,
             )
         skipped_extra = ""

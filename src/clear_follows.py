@@ -159,28 +159,17 @@ def _item_pub_ts(item: dict) -> int:
         return 0
 
 
-def _resolve_partition_name(partition_name: str | None) -> str:
-    """解析清理使用的分区名。
-
-    `partition_name` 未显式提供（None/空）时，自动沿用 participate_enhance.json
-    中已启用的 partition.name；显式提供的值（含默认分区名）原样使用，不被
-    配置重定向。配置读取失败时 fail-soft 回退默认名。
-    """
+def _resolve_partition_name(partition_name: str | None, account_uid: int | None = None) -> str:
+    """显式参数优先，未指定时采用执行账号的已保存分区。读取失败不得改清其他分区。"""
     if partition_name is not None and str(partition_name).strip():
-        # 显式指定（含显式传默认名）：以调用方为准，不咨询配置
         return str(partition_name).strip()
-    try:
-        from src.participate_enhance import load_participate_enhance
+    from src.participate_enhance import account_enhance, load_participate_enhance
 
-        partition = load_participate_enhance().get("partition") or {}
-        if isinstance(partition, dict) and partition.get("enabled"):
-            configured = str(partition.get("name") or "").strip()
-            if configured:
-                return configured
-    except (OSError, ValueError, TypeError):
-        pass
+    config = account_enhance(account_uid) if account_uid is not None else load_participate_enhance()
+    partition = config.get("partition") or {}
+    if partition.get("enabled"):
+        return str(partition.get("name") or "").strip() or DEFAULT_PARTITION_NAME
     return DEFAULT_PARTITION_NAME
-
 
 def clear_follows(
     client: BilibiliClient,
@@ -189,6 +178,7 @@ def clear_follows(
     delete_dynamic: bool = True,
     white_list: str = "",
     partition_name: str | None = None,
+    expected_partition: str | None = None,
     dry_run: bool = True,
 ) -> dict[str, Any]:
     """清理超期转发动态（仅限 Binggo 创建）与关注分区。
@@ -203,10 +193,12 @@ def clear_follows(
         max_days = max(1, int(max_days))
     except (TypeError, ValueError):
         max_days = DEFAULT_MAX_DAYS
-    partition_name = _resolve_partition_name(partition_name)
     account_uid = str(client.login_uid or "")
     if not account_uid:
         raise RuntimeError("无法确认清理账号")
+    partition_name = _resolve_partition_name(partition_name, int(account_uid))
+    if expected_partition is not None and expected_partition != partition_name:
+        raise ValueError("清理分区已变化，请刷新配置后重新预演并确认")
     dry_run = dry_run is not False
     now = int(time.time())
     parts = [part.strip() for part in white_list.replace("，", ",").split(",") if part.strip()]

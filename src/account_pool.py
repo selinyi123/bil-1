@@ -221,24 +221,24 @@ def register_login_cookie(cookie_str: str) -> int | None:
 
 
 def remove_account(uid: int) -> bool:
-    """删除账号（凭据 + 账号级 proxy metadata）；删除的是活跃账号时清空 cookies.txt 与 active。
+    """删除凭据、账号级代理及独立配置。删除活跃账号时清空 cookies.txt 与 active。
 
     保留参与历史与本地活动库（"删除账号" = 移除凭据与账号专属配置，
     不销毁历史数据；账号重新登录后历史仍可追溯）。
     """
+    from src.config_files import ALLOWED_NAMES, config_json_path
+
     with _lock:
         account_path = _accounts_dir() / f"{int(uid)}.txt"
         if not account_path.exists():
             return False
         try:
+            for name in ALLOWED_NAMES:
+                config_json_path(name, int(uid)).unlink(missing_ok=True)
+            _account_meta_path(uid).unlink(missing_ok=True)
             account_path.unlink()
         except OSError:
             return False
-        # 清理账号级 proxy metadata（accounts/{uid}.json），避免重新登录后旧代理复活
-        try:
-            _account_meta_path(uid).unlink(missing_ok=True)
-        except OSError:
-            pass
         active_uid = _read_active_uid_locked()
         if active_uid == int(uid):
             _cookie_path().unlink(missing_ok=True)

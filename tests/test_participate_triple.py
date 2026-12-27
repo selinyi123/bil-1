@@ -282,6 +282,41 @@ def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatc
     assert len(payload["result"]["items"]) == 2
 
 
+def test_triple_workers_share_bound_enhance_snapshot_then_release_it(isolated_home):
+    from src.account_context import AccountContext
+    from src.config_files import save_config_json
+    from src.participate_enhance import load_participate_enhance
+
+    ctx = AccountContext(uid=202, cookie="", csrf="")
+    name = "participate_enhance.json"
+    save_config_json(name, {"topic": "shared"})
+    save_config_json(name, {"topic": "B", "shuffle_targets": False}, 202)
+    observed = []
+    targets = [_row(_id(i), can_participate=True) for i in (101, 102)]
+
+    def pick(*args, **kwargs):
+        save_config_json(name, {"topic": "next"}, 202)
+        return targets
+
+    def execute(dynamic_id, *args, **kwargs):
+        observed.append((kwargs["account_context"].uid, load_participate_enhance()["topic"]))
+        return {"dynamic_id": dynamic_id, "status": "joined", "actions": _interact_actions(),
+                "lottery_type": "互动抽奖", "message": "完成"}
+
+    with (
+        patch("web.actions.pick_triple_participate_targets", side_effect=pick),
+        patch("web.actions.resolve_participate_lottery_type", return_value="互动抽奖"),
+        patch("web.actions.ensure_activity_participatable"),
+        patch("web.actions._execute_participate", side_effect=execute),
+        patch("web.actions.BilibiliClient"),
+    ):
+        assert run_action("participate_triple", {}, account_context=ctx)["ok"]
+        assert observed == [(202, "B")] * 2
+        assert load_participate_enhance()["topic"] == "shared"
+        assert run_action("participate_triple", {}, account_context=ctx)["ok"]
+        assert observed[2:] == [(202, "next")] * 2
+
+
 def test_run_action_participate_triple_fail_fast_stops_other_targets() -> None:
     import time
 

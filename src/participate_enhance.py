@@ -24,6 +24,9 @@
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +42,7 @@ from pydantic import (
 )
 
 from src.app_paths import config_dir
-from src.config_files import load_json_cached, reset_json_cache
+from src.config_files import load_json_cached, read_config_file, reset_json_cache
 
 DEFAULTS: dict = {
     "copy_chat": {"enabled": False, "blockwords": [], "exclude_author": True},
@@ -262,8 +265,39 @@ def sanitize_participate_enhance(raw: dict | None) -> dict:
         return _deep_merge(DEFAULTS, cleaned)
 
 
+_job_enhance: ContextVar[dict | None] = ContextVar("job_enhance", default=None)
+
+
+def account_enhance(uid: int) -> dict:
+    """独立配置完整替换共享配置，缺失才继承。"""
+    name = "participate_enhance.json"
+    raw = read_config_file(name, uid)
+    if raw is None:
+        return sanitize_participate_enhance(read_config_file(name))
+    try:
+        return EnhanceSettingsModel.model_validate(raw).model_dump()
+    except ValidationError as exc:
+        raise ValueError(f"独立参与增强配置无效：{format_enhance_validation_error(exc)}") from None
+
+
+@contextmanager
+def bind_account_enhance(uid: int | None) -> Iterator[None]:
+    """三连通过 copy_context 将同一份只读配置传给各工作线程。"""
+    if not uid:
+        yield
+        return
+    token = _job_enhance.set(account_enhance(uid))
+    try:
+        yield
+    finally:
+        _job_enhance.reset(token)
+
+
 def load_participate_enhance() -> dict:
     """加载参与增强配置（缺省=现状）。文件变化时自动重载。"""
+    snapshot = _job_enhance.get()
+    if snapshot is not None:
+        return snapshot
     return load_json_cached(_config_path(), sanitize_participate_enhance)
 
 

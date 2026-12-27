@@ -54,7 +54,9 @@ def main() -> int:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 1
 
-    with BilibiliClient() as client:
+    from src.participate_enhance import bind_account_enhance
+
+    with BilibiliClient() as client, bind_account_enhance(client.login_uid):
         result = participate_activity(
             client,
             dynamic_id=args.dynamic_id,

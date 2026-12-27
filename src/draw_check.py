@@ -139,6 +139,7 @@ def check_prize_draw(
     max_dm_sessions: int = 20,
     push: bool = True,
     account_uid: int | None = None,
+    config: dict | None = None,
 ) -> dict[str, Any]:
     """执行中奖深检。
 
@@ -148,7 +149,9 @@ def check_prize_draw(
     - delivered：是否至少一个通知渠道确认送达（不再"调用了 send_notify 就算成功"）
     - acknowledged：私信是否已被标记已读（仅在确认送达后才标记，避免吞掉中奖提醒）
     """
-    patterns = notify_keywords(load_notify_config()) if keywords is None else keywords
+    if config is None:
+        config = load_notify_config(account_uid)
+    patterns = notify_keywords(config) if keywords is None else keywords
     failed: list[str] = []
     results: dict[str, Any] = {"at": [], "reply": [], "dm": [], "failed_sources": failed}
     for kind in (MessageType.AT, MessageType.REPLY):
@@ -201,7 +204,7 @@ def check_prize_draw(
         title = f"Binggo：{label} 可能中奖了" if label else "Binggo：账号可能中奖了"
         if label:
             desp = f"账号：{label}\n\n{desp}"
-        send_result = send_notify(title, desp)
+        send_result = send_notify(title, desp, config=config)
 
     delivered = bool(send_result.get("sent"))
     ack_failed = 0

@@ -21,12 +21,13 @@ from src.notify import ALL_CHANNEL_NAMES, send_notify
     (200, {"ok": "true"}, False),
     (200, {"ok": True, "error_code": 403}, False),
 ])
-def test_only_confirmed_telegram_delivery_can_consume_dm(monkeypatch, status, body, expected):
-    from src import draw_check, notify
+def test_only_confirmed_telegram_delivery_can_consume_dm(isolated_home, monkeypatch, status, body, expected):
+    from src import draw_check
+    from src.config_files import save_config_json
     from src.message_types import DmSession, normalize_dm_message
 
     cfg = {"enabled": True, "channels": {"telegram": {"bot_token": "test", "chat_id": "1"}}}
-    monkeypatch.setattr(notify, "load_notify_config", lambda: cfg)
+    save_config_json("notify.json", cfg)
     response = httpx.Response(status, text=body) if isinstance(body, str) else httpx.Response(status, json=body)
     monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: response)
     monkeypatch.setattr(draw_check, "list_feed", lambda *a: ([], {}))

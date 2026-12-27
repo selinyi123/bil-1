@@ -283,9 +283,11 @@ def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
 
 @app.delete("/api/accounts/{uid}", tags=["account"])
 def api_remove_account(uid: int) -> dict[str, Any]:
-    from src.account_pool import remove_account
+    from src.account_pool import accounts_dir_has, remove_account
 
     if not remove_account(uid):
+        if accounts_dir_has(uid):
+            raise AppError(ErrorCode.INTERNAL, "未能移除全部账号文件，请检查目录权限后重试")
         raise AppError(ErrorCode.NOT_FOUND, f"账号 {uid} 不存在")
     return {"ok": True}
 
@@ -573,67 +575,112 @@ def api_get_llm_settings() -> dict[str, Any]:
     }
 
 
+def _read_settings(name: str, account_uid: str | None) -> tuple[int | None, dict[str, Any], dict[str, Any]]:
+    from src.config_files import config_json_path, read_config_file
+
+    uid = resolve_effective_uid()
+    target = None if account_uid is None else require_matching_uid({}, uid, account_uid)
+    try:
+        current = read_config_file(name, target)
+        has_override = (current is not None if target is not None else
+                        bool(uid and config_json_path(name, uid).exists()))
+    except (ValueError, OSError) as exc:
+        raise AppError(ErrorCode.INTERNAL, str(exc)) from exc
+    return target, current or {}, {
+        "ok": True,
+        "account_uid": str(uid) if uid else None,
+        "has_override": has_override,
+    }
+
+
+def _save_settings(name: str, uid: int | None, config: dict[str, Any]) -> None:
+    from src.config_files import reset_json_cache, save_config_json
+
+    try:
+        save_config_json(name, config, uid)
+    except OSError as exc:
+        raise AppError(ErrorCode.INTERNAL, "配置保存失败，请检查本机目录权限") from exc
+    reset_json_cache()
+
+
+def _remove_account_settings(name: str, account_uid: str) -> dict[str, Any]:
+    from src.config_files import config_json_path, reset_json_cache
+
+    uid = require_matching_uid({}, resolve_effective_uid(), account_uid)
+    try:
+        config_json_path(name, uid).unlink(missing_ok=True)
+    except OSError as exc:
+        raise AppError(ErrorCode.INTERNAL, "独立配置删除失败，请检查本机目录权限") from exc
+    reset_json_cache()
+    return {"ok": True, "account_uid": str(uid), "has_override": False}
+
+
 @app.get("/api/settings/enhance", tags=["settings"])
-def api_get_enhance_settings() -> dict[str, Any]:
-    from src.config_files import load_config_json
+def api_get_enhance_settings(account_uid: str | None = None) -> dict[str, Any]:
     from src.participate_enhance import sanitize_participate_enhance
 
-    raw = load_config_json("participate_enhance.json")
-    return {"ok": True, "config": sanitize_participate_enhance(raw)}
+    _, raw, meta = _read_settings("participate_enhance.json", account_uid)
+    return {**meta, "config": sanitize_participate_enhance(raw)}
 
 
 @app.put("/api/settings/enhance", tags=["settings"])
-def api_update_enhance_settings(request: dict[str, Any]) -> dict[str, Any]:
+def api_update_enhance_settings(request: dict[str, Any], account_uid: str | None = None) -> dict[str, Any]:
     from pydantic import ValidationError
 
-    from src.config_files import save_config_json
-    from src.participate_enhance import (
-        EnhanceSettingsModel,
-        format_enhance_validation_error,
-        reset_participate_enhance_cache,
-    )
+    from src.participate_enhance import EnhanceSettingsModel, format_enhance_validation_error
 
+    uid, _, meta = _read_settings("participate_enhance.json", account_uid)
     try:
-        validated = EnhanceSettingsModel.model_validate(request)
+        merged = EnhanceSettingsModel.model_validate(request).model_dump()
     except ValidationError as exc:
         raise AppError(
             ErrorCode.VALIDATION_ERROR,
             f"参与增强配置无效：{format_enhance_validation_error(exc)}",
         ) from exc
-    merged = validated.model_dump()
-    save_config_json("participate_enhance.json", merged)
-    reset_participate_enhance_cache()
-    return {"ok": True, "config": merged}
+    _save_settings("participate_enhance.json", uid, merged)
+    return {**meta, "has_override": uid is not None or meta["has_override"], "config": merged}
+
+
+@app.delete("/api/settings/enhance", tags=["settings"])
+def api_clear_enhance_override(account_uid: str) -> dict[str, Any]:
+    return _remove_account_settings("participate_enhance.json", account_uid)
 
 
 @app.get("/api/settings/notify", tags=["settings"])
-def api_get_notify_settings() -> dict[str, Any]:
-    from src.config_files import load_config_json, sanitize_config_secrets
+def api_get_notify_settings(account_uid: str | None = None) -> dict[str, Any]:
+    from src.config_files import sanitize_config_secrets
     from src.draw_check import DEFAULT_KEYWORDS
 
-    config = sanitize_config_secrets(load_config_json("notify.json"))
+    _, raw, meta = _read_settings("notify.json", account_uid)
+    config = sanitize_config_secrets(raw)
     if config.get("keywords") is None:
         config["keywords"] = DEFAULT_KEYWORDS
-    return {"ok": True, "config": config}
+    return {**meta, "config": config}
 
 
 @app.put("/api/settings/notify", tags=["settings"])
-def api_update_notify_settings(request: dict[str, Any]) -> dict[str, Any]:
-    from src.config_files import load_config_json, restore_config_secrets, save_config_json
+def api_update_notify_settings(request: dict[str, Any], account_uid: str | None = None) -> dict[str, Any]:
+    from src.config_files import restore_config_secrets
     from src.draw_check import notify_keywords
-    from src.notify import reset_notify_config_cache
 
+    uid, saved, _ = _read_settings("notify.json", account_uid)
     try:
         notify_keywords(request)
+        if "channels" in request and not isinstance(request["channels"], dict):
+            raise ValueError("通知渠道应为 JSON 对象")
+        if "enabled" in request and type(request["enabled"]) is not bool:
+            raise ValueError("通知开关应为布尔值")
     except ValueError as exc:
         raise AppError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
-    # 占位符恢复真实值；防止任意非 dict 结构（外层由 FastAPI dict 校验保证）
-    restored = restore_config_secrets(load_config_json("notify.json"), request)
-    save_config_json("notify.json", restored)
-    reset_notify_config_cache()
-    # 响应再次脱敏：绝不把恢复后的真实凭据回显给前端
-    return api_get_notify_settings()
+    # 占位符只能从同一范围的旧值恢复，首次独立保存不能复制共享凭据。
+    restored = restore_config_secrets(saved, request)
+    _save_settings("notify.json", uid, restored)
+    return api_get_notify_settings(account_uid)
 
+
+@app.delete("/api/settings/notify", tags=["settings"])
+def api_clear_notify_override(account_uid: str) -> dict[str, Any]:
+    return _remove_account_settings("notify.json", account_uid)
 
 @app.post("/api/settings/llm/test", tags=["stable"])
 def api_test_llm_settings(request: LlmSettingsRequest) -> dict[str, Any]:
