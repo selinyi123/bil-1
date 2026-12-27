@@ -11,7 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from scripts._maintenance import maintenance_args, maintenance_parser
 from src.activity_store import load_activities
+from src.app_paths import user_home
+from src.writer_lock import cli_writer_lock
 from src.dead_links import DynamicDeletedError
 from src.fetch_activity_info import (
     _all_enriched_activities,
@@ -39,9 +42,11 @@ def list_all_enrichable_tasks() -> list[tuple[str, LotteryType]]:
 
 
 def main() -> int:
+    args = maintenance_args(maintenance_parser(__doc__))
     tasks = list_all_enrichable_tasks()
-    if not tasks:
-        print(json.dumps({"ok": True, "message": "无可参与的活动", "total": 0}, ensure_ascii=False))
+    if not args.apply or not tasks:
+        print(json.dumps({"ok": True, "dry_run": not args.apply, "total": len(tasks),
+                          "target_ids": [did for did, _ in tasks]}))
         return 0
 
     existing_by_id = _load_existing_activities()
@@ -110,11 +115,13 @@ def main() -> int:
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if failed:
-        fail_path = ROOT / "data" / "output" / "rebuild_all_failures.json"
+        fail_path = user_home() / "data" / "output" / "rebuild_all_failures.json"
+        fail_path.parent.mkdir(parents=True, exist_ok=True)
         fail_path.write_text(json.dumps(failed, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"失败明细已写入: {fail_path}", file=sys.stderr)
     return 0 if len(failed) == 0 else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with cli_writer_lock("cli:rebuild_all_activity_details"):
+        raise SystemExit(main())

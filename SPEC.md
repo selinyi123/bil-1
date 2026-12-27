@@ -91,7 +91,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 - **写者锁（`src/writer_lock.py`）**：`data/binggo.writer.lock`，跨平台非阻塞文件锁，
   互斥 Job、常规 Web 写操作和有副作用的 CLI。全局 FastAPI 依赖在任务运行时拒绝写操作，允许取消任务和停止调度。
   新建任务由 `JobRunner.try_start` 取锁，开启调度在后续投递时走任务锁。四个有副作用的 CLI
-  （participate / maintain_local_activities / purge_all_dead_links / rollback_ds_containers）
+  （participate 及 docs/cli.md 中四个默认预览的维护命令）
   共用同一把锁。`JobRunner` 的单槽只是 Web 进程内互斥，管不到 CLI；跨进程正确性由本锁承担。
   无 `--force`，无阻塞等待；CLI 拿不到锁即退出码 2。与 `binggo_launcher` 的单实例锁
   是两件事（那把答"只跑一个 launcher"，这把答"只有一个写者"）。
