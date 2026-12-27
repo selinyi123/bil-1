@@ -294,6 +294,7 @@ test("prize checks and cleanup release their own button after a running receipt"
     await button.click();
     await expect(page.locator("#job-message")).toContainText("完成 " + (2951 + index));
     await expect(button).toBeEnabled();
+    await expect(page.locator('[data-source-setting-action="add-ds10"]')).toBeEnabled();
   }
   await page.route("**/api/jobs", r => r.abort());
   await page.locator('[data-extra-tool="check_prize"]').click();
@@ -438,6 +439,89 @@ test("tablet activities and narrow source controls stay within their cards", asy
   await expect.poll(overflow).toEqual([]);
   const update = page.locator(".source-refresh-btn").first();
   expect(await update.evaluate(el => el.getBoundingClientRect().right)).toBeLessThan(320);
+});
+
+test("source drafts survive a different save, typing during save and navigating back", async ({ page }) => {
+  let tags = ["福利"];
+  let fail = false;
+  await page.route("**/api/source-settings", r => r.fulfill({ json: fail ? {} : {
+    ok: true, ds8: { dynamic_ids: [] }, ds9: { tags }, ds10: { entries: [] },
+  } }));
+  let release!: () => void;
+  const saved = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/source-settings/ds9", async r => {
+    tags = r.request().postDataJSON().tags;
+    if (tags[0] === "话题一") await saved;
+    await r.fulfill({ json: { ok: true, ds9: { tags } } });
+  });
+  await gotoOverview(page);
+  const sources = page.locator('[data-section="sources"]');
+  const ids = page.locator("[data-ds8-input]");
+  const topics = page.locator("[data-ds9-input]");
+  const save = page.locator('[data-source-setting-action="save-ds9"]');
+  const refresh = page.locator('[data-managed-source="DS-9"] [data-action]');
+  await sources.click();
+  await expect(topics).toHaveValue("福利");
+  await ids.fill("123456789012345678");
+  await topics.fill("话题一");
+  await save.click();
+  await expect.poll(() => tags).toEqual(["话题一"]);
+  await topics.fill("话题二");
+  release();
+  await expect(save).toBeEnabled();
+  await expect(ids).toHaveValue("123456789012345678");
+  await expect(topics).toHaveValue("话题二");
+  await expect(refresh).toBeDisabled();
+  await expect(page.locator("[data-ds9-count]")).toContainText("未保存");
+  await save.click();
+  await expect(refresh).toBeEnabled();
+  await expect(save).toBeDisabled();
+  await openActivities(page);
+  await sources.click();
+  await expect(refresh).toBeEnabled();
+  await expect(ids).toHaveValue("123456789012345678");
+  fail = true;
+  await openActivities(page);
+  await sources.click();
+  await expect(page.locator("[data-source-settings-feedback]")).toContainText("加载失败");
+  await expect(ids).toHaveValue("123456789012345678");
+  await expect(page.locator('[data-source-setting-action="save-ds8"]')).toBeDisabled();
+  await expect(refresh).toBeDisabled();
+  fail = false;
+  await page.locator("[data-reload-sources]").click();
+  await expect(page.locator('[data-source-setting-action="save-ds8"]')).toBeEnabled();
+  await expect(ids).toHaveValue("123456789012345678");
+});
+
+test("local source edits normalize on save and a masked external source is removed only on confirmation", async ({ page }) => {
+  await gotoOverview(page);
+  await page.locator('[data-section="sources"]').click();
+  const ids = page.locator("[data-ds8-input]");
+  const save = page.locator('[data-source-setting-action="save-ds8"]');
+  await expect(page.locator("[data-ds8-count]")).toContainText("条");
+  const original = await ids.inputValue();
+  const id = "123456789012345678";
+  await ids.fill(`https://www.bilibili.com/opus/${id}\n${id}`);
+  await save.click();
+  await expect(ids).toHaveValue(id);
+  await ids.fill(original);
+  const url = page.locator("[data-ds10-input]");
+  const list = page.locator("[data-ds10-list]");
+  await url.fill("https://local-source-check.invalid/example.json");
+  await page.locator('[data-source-setting-action="add-ds10"]').click();
+  await expect(url).toHaveValue("");
+  await expect(list).toContainText("local-source-check.invalid");
+  await expect(list).not.toContainText("example.json");
+  const remove = list.locator(".managed-source-entry").filter({ hasText: "local-source-check.invalid" }).getByRole("button");
+  await remove.click();
+  await page.keyboard.press("Escape");
+  await expect(remove).toBeVisible();
+  await remove.click();
+  await page.locator("#app-confirm-yes").click();
+  await expect(remove).toHaveCount(0);
+  await expect(ids).toHaveValue(original);
+  await save.click();
+  await expect(page.locator("[data-ds8-count]")).toContainText("条");
 });
 
 test("local activities do not wait for a slow account check", async ({ page }) => {

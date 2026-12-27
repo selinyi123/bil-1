@@ -49,6 +49,11 @@
   flex-wrap: wrap;
 }
 
+.managed-source-settings > [data-reload-sources],
+.managed-source-settings > [data-source-settings-feedback] {
+  margin: 0 20px 12px;
+}
+
 .managed-source-grid {
   padding: 0 20px 20px;
   display: grid;
@@ -97,6 +102,11 @@
   padding: 4px 8px;
   border-radius: 999px;
   background: rgba(127, 127, 127, 0.08);
+}
+
+.source-count.is-dirty {
+  color: var(--warning);
+  background: var(--warning-soft);
 }
 
 .managed-source-textarea {

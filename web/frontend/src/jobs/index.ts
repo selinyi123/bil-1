@@ -14,6 +14,7 @@ import { switchSection } from "../shell/nav";
 import { dismissRunningToasts, showToast } from "../shell/toast";
 import { formatJobProgressDisplay, formatProgressDetail, formatProgressTitle, formatToastDetail } from "../utils/format";
 import { clearActionButtonLoading, flashActivityRows, flashSourceRow, prefersReducedMotion, pulseWatchSyncCard, setButtonLoading, setSourceRowUpdating } from "../utils/motion";
+import { syncSourceControls } from "../sources/settings";
 import { escapeHtml, sanitizeUserText, truncateText } from "../utils/text";
 import { loadWatchUsers } from "../watch/index";
 
@@ -1051,6 +1052,7 @@ export function setButtonsDisabled(disabled: boolean) {
       delete el.dataset.jobTitle;
     }
   });
+  if (!disabled) syncSourceControls();
 }
 
 export function setProgressAria(percent: number, labelText?: string) {
@@ -1136,8 +1138,8 @@ export function updateJobUI(job: JobStatus) {
   if (log !== box.textContent) box.textContent = log;
   syncLogDockTone(job);
   if (state.logDockOpen && follow) scrollJobLogToBottom({ showHint: job.state === "running" });
-  setButtonsDisabled(job.state === "running");
   updateProgressUI(job);
+  setButtonsDisabled(job.state === "running");
 }
 
 export async function startJob(action: string, params: Record<string, any> = {}) {
@@ -1325,6 +1327,7 @@ export function bindActionButtons() {
       setButtonLoading(button, false);
       if (action === "refresh_source") {
         setSourceRowUpdating(params.source_id, false);
+        syncSourceControls();
       }
       if (action === "participate_triple") renderTripleParticipateBar();
       if (state.currentJob?.state === "running") setButtonsDisabled(true);
