@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.activity_status import resolve_activity_status
-from src.activity_store import derive_payload_for_read, get_activity, load_payload
+from src.activity_store import get_activity, iter_activity_rows
 from src.db.snapshots import load_ds_check_dict, load_watch_sync_dict
 from src.draw_reminder import matches_draw_window_filter
 from src.lottery_classifier import PARTICIPATABLE_TYPES, is_charging_lottery_activity
@@ -235,24 +235,14 @@ def _normalize_activity(
     }
 
 
-def _load_activities_payload() -> dict:
-    """纯读活动库；过期活动在响应里派生为已结束，**不写库**（SPEC §8 不变量 #14）。
-
-    此前这里会 seed 空库并 UPDATE 过期活动，于是 GET 产生写副作用，且这些写入
-    不受写者锁仲裁。空库 seed 已由启动时的 `ensure_user_dirs()` 覆盖。
-    """
-    return derive_payload_for_read(load_payload())
-
-
 def get_summary() -> dict[str, Any]:
-    enriched = _load_activities_payload()
     viewer_uid = participation_uid()
     participations = load_participations_for_uid(viewer_uid)
     status_counts = {"已结束": 0, "已参加": 0, "未参加": 0}
     draw_counts = {"active": 0, "ended": 0}
-    for item in enriched.get("activities") or []:
-        if not isinstance(item, dict):
-            continue
+    latest = 0
+    for item, updated_at in iter_activity_rows(derive_end=True):
+        latest = max(latest, updated_at)
         dynamic_id = str(item.get("dynamic_id") or "")
         status = _resolve_activity_status(
             item, participations.get(dynamic_id), viewer_uid=viewer_uid
@@ -286,7 +276,7 @@ def get_summary() -> dict[str, Any]:
         )
     last_pipeline = get_last_pipeline_persisted()
     return {
-        "enriched_at": enriched.get("updated_at") or enriched.get("enriched_at"),
+        "enriched_at": latest or None,
         "total_count": sum(status_counts.values()),
         "new_count": last_pipeline["persisted_count"],
         "last_pipeline_sync": last_pipeline,
@@ -343,7 +333,6 @@ def _filtered_activity_rows(
     sort: str | None = None,
     order: str | None = None,
 ) -> list[dict[str, Any]]:
-    enriched = _load_activities_payload()
     # 轮转时执行身份不是活跃身份：候选必须按执行账号的台账筛（SPEC §4.7）。
     viewer_uid = viewer_uid or participation_uid()
     action_map = _load_participation_actions(viewer_uid)
@@ -354,9 +343,7 @@ def _filtered_activity_rows(
         draw_window_value = ""
     if draw_window_value:
         status = None
-    for item in enriched.get("activities") or []:
-        if not isinstance(item, dict):
-            continue
+    for item, _ in iter_activity_rows(derive_end=True):
         if lottery_type and str(item.get("lottery_type") or "") != lottery_type:
             continue
         if draw and not status and str(item.get("draw_status") or "") != draw:
