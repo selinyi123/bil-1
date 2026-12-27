@@ -404,6 +404,47 @@ def test_click_and_wait_interrupted_raises(isolated_home: Path) -> None:
     runner.cancel.assert_not_called()
 
 
+@pytest.mark.parametrize("read_after_jump", [False, True])
+def test_resume_publishes_next_slot_without_replaying_a_missed_triple(monkeypatch, isolated_home, read_after_jump):
+    import web.auto_scheduler as auto
+
+    now = datetime(2026, 12, 27, 14, 4, 58, tzinfo=auto.CN_TZ)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    runner = MagicMock()
+    runner.get_status.return_value = JobStatus()
+    scheduler = AutoScheduler(job_runner=runner)
+    scheduler._status.state = "running"
+    snapshots = []
+    ticks = iter([70, 1, 0])
+
+    def wait(seconds):
+        nonlocal now
+        jump = next(ticks)
+        if not jump:
+            scheduler._stop_event.set()
+            return
+        now += timedelta(seconds=jump)
+        if read_after_jump:
+            assert "14:10" in scheduler.get_status()["next_slot"]["at"]
+
+    def publish(event, data):
+        if event == "auto.snapshot":
+            snapshots.append(data["next_slot"]["at"])
+
+    monkeypatch.setattr(auto, "datetime", Clock)
+    monkeypatch.setattr(auto, "_AUTO_SNAPSHOT_MIN_INTERVAL_SEC", 0)
+    monkeypatch.setattr(auto.event_hub, "publish", publish)
+    monkeypatch.setattr(scheduler._stop_event, "wait", wait)
+    scheduler._loop()
+    runner.try_start.assert_not_called()
+    assert snapshots == ["2026-12-27 14:05:00", "2026-12-27 14:10:00"]
+
+
 def test_next_slot_before_refresh() -> None:
     now = datetime(2026, 7, 17, 2, 56, tzinfo=timezone(timedelta(hours=8)))
     slot = _next_slot(now)

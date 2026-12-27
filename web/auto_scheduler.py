@@ -225,17 +225,18 @@ class AutoScheduler:
         slot = _next_slot(now)
         probe = _probe_job(self._runner)
         with self._lock:
-            self._status.logs = [
+            snapshot = self._status.to_dict()
+            snapshot["logs"] = [
                 {"ts": e.ts, "level": e.level, "message": e.message} for e in list(self._logs)[-80:]
             ]
-            self._status.next_slot = slot
-            self._status.next_hint = slot.get("hint") or ""
-            self._status.job_probe = probe
-            self._status.server_now = _now_iso()
-            self._status.server_now_unix = int(now.timestamp())
-            if not self._status.refresh_pipeline:
-                self._status.refresh_pipeline = _idle_pipeline()
-            snapshot = self._status.to_dict()
+        # 读请求不能覆盖调度循环上一次推送的刻度，尤其是休眠唤醒后的首次查询。
+        snapshot.update(
+            next_slot=slot,
+            next_hint=slot.get("hint") or "",
+            job_probe=probe,
+            server_now=now.strftime("%Y-%m-%d %H:%M:%S"),
+            server_now_unix=int(now.timestamp()),
+        )
         return redact_obj(snapshot)
 
     def start(self, *, rotate_accounts: bool = False) -> dict[str, Any]:
@@ -367,25 +368,20 @@ class AutoScheduler:
         self._publish_auto_log(entry)
 
     def _set_phase(self, phase: str, message: str | None = None) -> None:
+        slot = _next_slot(datetime.now(CN_TZ))
         with self._lock:
-            prev = (
-                self._status.current_phase,
-                self._status.message,
-                (self._status.next_slot or {}).get("due_at"),
-            )
+            if (
+                self._status.current_phase == phase
+                and (message is None or self._status.message == message)
+                and self._status.next_slot == slot
+            ):
+                return
             self._status.current_phase = phase
             if message is not None:
                 self._status.message = message
-            slot = _next_slot(datetime.now(CN_TZ))
             self._status.next_slot = slot
             self._status.next_hint = slot.get("hint") or ""
-            changed = prev != (
-                self._status.current_phase,
-                self._status.message,
-                (self._status.next_slot or {}).get("due_at"),
-            )
-        if changed:
-            self._schedule_auto_snapshot(force=False)
+        self._schedule_auto_snapshot()
 
     def _publish_auto_log(self, entry: LogEntry) -> None:
         try:
@@ -488,10 +484,7 @@ class AutoScheduler:
             while not self._stop_event.is_set():
                 now = datetime.now(CN_TZ)
                 with self._lock:
-                    self._status.last_tick_at = _now_iso()
-                    slot = _next_slot(now)
-                    self._status.next_slot = slot
-                    self._status.next_hint = slot.get("hint") or ""
+                    self._status.last_tick_at = now.strftime("%Y-%m-%d %H:%M:%S")
 
                 if now.hour in REFRESH_HOURS and now.minute == 0:
                     key = f"{now:%Y-%m-%d-%H}"
