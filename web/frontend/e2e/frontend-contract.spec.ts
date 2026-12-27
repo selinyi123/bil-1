@@ -126,7 +126,7 @@ test.describe("Frontend contract safety", () => {
         contentType: "application/json",
         body: JSON.stringify({
           ok: true,
-          uid: 123456,
+          uid: 999001,
           editable: true,
           effective_source: "account",
           effective_proxy: "http://proxy.example.com:8080",

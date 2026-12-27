@@ -6,6 +6,7 @@ import { renderTripleParticipateBar } from "../activities/index";
 import { fetchJSON } from "../api/client";
 import { LLM_REQUIRED_ACTIONS, LOGIN_REQUIRED_ACTIONS, ONBOARDING_STEPS, ONBOARDING_STORAGE_KEY, accountHero, onboardingFootNote, onboardingPanel, onboardingPrimaryBtn, onboardingProgressFill, onboardingProgressLabel, onboardingSkipBtn, onboardingStepsEl, sidebarAccountCard, sidebarLoginBtn, sidebarLogoutBtn } from "../dom";
 import { forgetTextDrafts, loadSettings, renderParticipateSettings } from "../settings/index";
+import { resetProxyAccount } from "../settings/page";
 import { closeAppConfirm, openAppConfirm } from "../shell/confirm";
 import { switchSection } from "../shell/nav";
 import { showToast } from "../shell/toast";
@@ -368,7 +369,10 @@ export function bindAtAlertActions(account: AccountData) {
 export function renderAccountViews(account: Record<string, unknown>) {
   const changed = account.mid !== state.account?.mid || account.logged_in !== state.account?.logged_in;
   renderAccountViewsInner(account as AccountData);
-  if (changed) renderParticipateSettings(state.settings);
+  if (changed) {
+    renderParticipateSettings(state.settings);
+    resetProxyAccount();
+  }
   if (state.tripleFilterKey) renderTripleParticipateBar();
 }
 

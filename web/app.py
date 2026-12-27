@@ -41,7 +41,7 @@ from src.user_settings import (
 )
 from src.watch_sync import MAX_WINDOW_SECONDS, OUTPUT_PATH as WATCH_OUTPUT_PATH, compute_sync_window
 from src.watch_users import add_watch_user, get_watch_users_payload, remove_watch_user
-from web.account_service import ack_at_unread_notice, clear_login_cookie, get_account_extras, get_account_profile
+from web.account_service import ack_at_unread_notice, browser_id, clear_login_cookie, get_account_extras, get_account_profile
 from web.activity_service import (
     ACTIVITY_PAGE_SIZE,
     get_summary,
@@ -55,6 +55,7 @@ from web.api_errors import (
     register_exception_handlers,
     require_llm_ready,
     require_login,
+    require_matching_uid,
 )
 from web.auto_scheduler import auto_scheduler
 from web.job_runner import runner
@@ -199,27 +200,11 @@ def custom_openapi() -> dict[str, Any]:
 app.openapi = custom_openapi  # type: ignore[method-assign]
 
 
-def _browser_id(value: int | None) -> int | str | None:
-    """兼容已有数字字段，JS 无法无损解析的编号使用十进制字符串。"""
-    return str(value) if isinstance(value, int) and value >= 2**53 else value
-
-
-def _verified_uid(account: dict[str, Any], expected_uid: str | None) -> str:
-    effective_uid = resolve_effective_uid()
-    if effective_uid is None:
-        raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
-    # 页面和前置校验只能限制执行身份，不能替服务端选择账号。
-    uid = str(effective_uid)
-    if any(value is not None and str(value) != uid for value in (expected_uid, account.get("mid"))):
-        raise AppError(ErrorCode.ACCOUNT_CHANGED, "当前账号已切换，操作未执行。请刷新账号并核对后再操作。")
-    return uid
-
-
 @app.get("/api/watch-users", tags=["stable"])
 def api_watch_users() -> dict[str, Any]:
     payload = get_watch_users_payload(ensure_seeded=False)
     for user in payload["users"]:
-        user["mid"] = _browser_id(user["mid"])
+        user["mid"] = browser_id(user["mid"])
     now = int(time.time())
     last_synced_at = get_watch_last_synced_at()
     window_start, window_end = compute_sync_window(now=now, last_synced_at=last_synced_at)
@@ -242,7 +227,7 @@ def api_add_watch_user(request: WatchUserRequest) -> dict[str, Any]:
     except OSError as exc:
         raise AppError(ErrorCode.INTERNAL, f"保存监控用户失败：{exc}") from exc
     name_fallback = str(request.mid) == user.name
-    return {"ok": True, "user": {**user.to_dict(), "mid": _browser_id(user.mid)}, "name_fallback": name_fallback}
+    return {"ok": True, "user": {**user.to_dict(), "mid": browser_id(user.mid)}, "name_fallback": name_fallback}
 
 
 @app.delete("/api/watch-users/{mid}", tags=["stable"])
@@ -263,7 +248,7 @@ def api_remove_watch_user(mid: int) -> OkResponse:
 @app.get("/api/account", tags=["stable"])
 def api_account() -> dict[str, Any]:
     account = get_account_profile()
-    return {**account, "mid": _browser_id(account.get("mid"))}
+    return {**account, "mid": browser_id(account.get("mid"))}
 
 
 @app.get("/api/accounts", tags=["account"])
@@ -273,8 +258,8 @@ def api_accounts() -> dict[str, Any]:
     # 遗留账号收养已挪到 `_bootstrap_user_data()`（SPEC §8 #14：GET 不写库）
     return {
         "ok": True,
-        "accounts": [{**a, "uid": _browser_id(a["uid"])} for a in list_accounts()],
-        "active_uid": _browser_id(get_active_uid()),
+        "accounts": [{**a, "uid": browser_id(a["uid"])} for a in list_accounts()],
+        "active_uid": browser_id(get_active_uid()),
     }
 
 
@@ -293,7 +278,7 @@ def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
                 "检测到 BILI_COOKIE 环境变量覆盖账号身份，无法切换账号（请清除环境变量后重试）",
             )
         raise AppError(ErrorCode.NOT_FOUND, f"账号 {request.uid} 不存在")
-    return {"ok": True, "active_uid": _browser_id(request.uid)}
+    return {"ok": True, "active_uid": browser_id(request.uid)}
 
 
 @app.delete("/api/accounts/{uid}", tags=["account"])
@@ -397,7 +382,7 @@ def api_start_job(request: JobRequest) -> dict[str, Any]:
         ids = params["expected_dynamic_ids"]
         if len(set(ids)) != len(ids) or not all(is_valid_dynamic_id(item) for item in ids):
             raise AppError(ErrorCode.VALIDATION_ERROR, "候选活动 ID 无效或重复")
-    account_uid = None if request.action == "login" else _verified_uid(account, request.expected_uid)
+    account_uid = None if request.action == "login" else str(require_matching_uid(account, resolve_effective_uid(), request.expected_uid))
     job_id = runner.try_start(request.action, params, source="ui", account_uid=account_uid)
     if job_id is None:
         raise AppError(ErrorCode.JOB_BUSY, "已有任务正在运行")
@@ -708,7 +693,7 @@ def api_update_llm_settings(request: LlmSettingsRequest) -> dict[str, Any]:
 def api_update_participate_text(request: ParticipateTextRequest) -> dict[str, Any]:
     account = get_account_profile()
     require_login(account, message="请先扫码登录后再修改参与文案")
-    uid = _verified_uid(account, request.expected_uid)
+    uid = str(require_matching_uid(account, resolve_effective_uid(), request.expected_uid))
     try:
         payload = update_participate_settings_for_uid(
             uid, request.model_dump(exclude_none=True, exclude={"expected_uid"})

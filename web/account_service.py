@@ -50,6 +50,11 @@ def _default_at_alert(current: int = 0) -> dict[str, Any]:
     }
 
 
+def browser_id(value: int | None) -> int | str | None:
+    """兼容已有数字字段，JS 无法无损解析的编号使用十进制字符串。"""
+    return str(value) if isinstance(value, int) and value >= 2**53 else value
+
+
 def _load_account_cache(uid: int | None) -> dict[str, Any]:
     """按 uid 读取账号资料缓存；uid 缺失或异常时返回空（绝不串号）。"""
     from src.db.json_cols import loads_json

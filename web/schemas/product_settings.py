@@ -30,6 +30,7 @@ class AccountProxyRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    expected_uid: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
     proxy: str | None = Field(default=None, max_length=4096)
     clear: bool = False
 

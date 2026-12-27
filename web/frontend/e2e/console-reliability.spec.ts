@@ -573,6 +573,35 @@ test("participation text drafts stay in their account and mode until saved", asy
   await expect(save).toHaveClass(/is-dirty/);
 });
 
+test("proxy input and the clear action cannot follow a switch to a different account", async ({ page }) => {
+  let uid = "999001";
+  const changes: unknown[] = [];
+  await page.route("**/api/account", r => r.fulfill({ json: { logged_in: true, mid: uid } }));
+  await page.route("**/api/settings/proxy", route => {
+    if (route.request().method() === "PUT") changes.push(route.request().postDataJSON());
+    return route.fulfill({ json: {
+      ok: true, uid, editable: true, account_configured: !changes.length, effective_source: "account",
+    } });
+  });
+  await gotoOverview(page);
+  await expect(page.locator("#sidebar-account-card")).toContainText(uid);
+  await page.locator('[data-section="settings"]').click();
+  const input = page.locator("[data-proxy-input]");
+  const clear = page.locator('[data-settings-action="clear-proxy"]');
+  await expect(page.locator("[data-proxy-uid]")).toContainText(uid);
+  await input.fill("http://example.invalid:8080");
+  uid = "9007199254740993";
+  await page.locator("#sidebar-refresh-account").click();
+  await expect(page.locator("#sidebar-refresh-account")).toBeEnabled();
+  await expect(input).toHaveValue("");
+  await expect(page.locator("[data-proxy-uid]")).toContainText(uid);
+  await clear.click();
+  await expect(clear).toBeDisabled();
+  await expect.poll(() => changes).toEqual([{ clear: true, expected_uid: uid }]);
+  await expect(page.locator("[data-proxy-feedback]")).toContainText("已清除");
+  await expect(clear).toBeDisabled();
+});
+
 test("a 16 digit watch ID survives form, refresh, confirmation and DELETE", async ({ page }) => {
   const mid = "9007199254740993";
   const users = [{ mid: "9007199254740992", name: "保留" }];

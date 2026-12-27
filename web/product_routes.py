@@ -21,8 +21,8 @@ from src.source_settings import (
     set_ds8_dynamic_ids,
     set_ds9_tags,
 )
-from web.account_service import get_account_profile
-from web.api_errors import AppError, ErrorCode, require_login
+from web.account_service import browser_id, get_account_profile
+from web.api_errors import AppError, ErrorCode, require_login, require_matching_uid
 from web.schemas.product_settings import (
     AccountProxyRequest,
     Ds10SourceRequest,
@@ -33,15 +33,12 @@ from web.schemas.product_settings import (
 router = APIRouter()
 
 
-def _require_local_account() -> int:
+def _require_local_account(expected_uid: str | None = None) -> int:
     account = get_account_profile()
     require_login(account, message="请先扫码登录后再修改账号级设置")
     # 遗留账号收养已挪到 `_bootstrap_user_data()`：这里也被 GET /api/settings/proxy
     # 走到，留着就是 SPEC §8 #14 的例外（GET 不得写库）
-    uid = resolve_effective_uid()
-    if not uid:
-        raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到有效账号身份")
-    return int(uid)
+    return require_matching_uid(account, resolve_effective_uid(), expected_uid)
 
 
 def _mask_proxy_url(value: str | None) -> str | None:
@@ -96,7 +93,7 @@ def _proxy_payload(uid: int) -> dict:
         source = "none"
     return {
         "ok": True,
-        "uid": uid,
+        "uid": browser_id(uid),
         "editable": accounts_dir_has(uid),
         "effective_source": source,
         "effective_proxy": _mask_proxy_url(effective),
@@ -162,7 +159,7 @@ def api_get_account_proxy() -> dict:
 
 @router.put("/api/settings/proxy", tags=["settings"])
 def api_update_account_proxy(request: AccountProxyRequest) -> dict:
-    uid = _require_local_account()
+    uid = _require_local_account(request.expected_uid)
     if not accounts_dir_has(uid):
         raise AppError(
             ErrorCode.VALIDATION_ERROR,

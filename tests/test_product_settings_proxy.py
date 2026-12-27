@@ -12,6 +12,29 @@ from web.product_routes import _mask_proxy_url, _proxy_payload, _validate_proxy_
 UID = 123456789
 
 
+def test_proxy_change_requires_the_account_whose_settings_were_shown(isolated_home):
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+    from web.app import app
+
+    uid = 9007199254740993
+    client = TestClient(app)
+    with (
+        patch("web.product_routes.resolve_effective_uid", return_value=uid),
+        patch("web.product_routes.get_account_profile", return_value={"logged_in": True, "mid": uid}),
+        patch("web.product_routes.accounts_dir_has", return_value=True),
+        patch("web.product_routes.set_account_proxy", return_value=True) as save,
+    ):
+        url = "/api/settings/proxy"
+        assert client.get(url).json()["uid"] == str(uid)
+        stale = client.put(url, json={"clear": True, "expected_uid": str(uid - 1)})
+        assert stale.status_code == 409
+        save.assert_not_called()
+        assert client.put(url, json={"clear": True, "expected_uid": str(uid)}).status_code == 200
+        save.assert_called_once_with(uid, None)
+
+
 def _seed_account(home: Path, *, proxy: str | None = None) -> None:
     accounts = home / "config" / "accounts"
     accounts.mkdir(parents=True, exist_ok=True)

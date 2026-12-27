@@ -1,9 +1,9 @@
 import { fetchJSON } from "../api/client";
-import { showToast } from "../shell/toast";
+import { state } from "../state";
 
 interface ProxySettingsPayload {
   ok?: boolean;
-  uid?: number;
+  uid?: number | string;
   editable?: boolean;
   effective_source?: "environment" | "account" | "global" | "none" | string;
   effective_proxy?: string | null;
@@ -56,7 +56,7 @@ function buildProxyPanel(): HTMLElement {
       <div class="settings-panel-intro">
         <p class="eyebrow">Network</p>
         <h2 class="section-title">账号级 Proxy</h2>
-        <p class="section-desc">仅覆盖当前账号。优先级固定为 BINGGO_PROXY → 当前账号 → 全局 proxy.json → 直连；已保存凭据只显示脱敏值。</p>
+        <p class="section-desc">仅覆盖当前账号。依次优先使用环境变量、账号代理、全局代理，最后直连。切换账号会清空未保存的代理地址。</p>
       </div>
     </div>
     <div class="settings-architecture-body">
@@ -94,67 +94,75 @@ function moveExistingSettings(section: HTMLElement): void {
   if (!document.getElementById("settings-proxy-panel")) stack.appendChild(buildProxyPanel());
 }
 
+function proxyControls(panel: HTMLElement, editable: boolean, configured = false) {
+  panel.querySelector<HTMLInputElement>("[data-proxy-input]")!.disabled = !editable;
+  const running = document.body.classList.contains("job-running");
+  for (const button of panel.querySelectorAll<HTMLButtonElement>("[data-settings-action]")) {
+    const enabled = editable && (configured || button.dataset.settingsAction === "save-proxy");
+    button.disabled = !enabled || running;
+    if (enabled && running) button.dataset.jobLocked = "true";
+    else delete button.dataset.jobLocked;
+  }
+}
+
+export function resetProxyAccount() {
+  const panel = document.getElementById("settings-proxy-panel");
+  if (!panel) return;
+  proxyLoadSeq++;
+  proxyControls(panel, false);
+  panel.querySelector<HTMLInputElement>("[data-proxy-input]")!.value = "";
+  panel.querySelector<HTMLElement>("[data-proxy-feedback]")!.hidden = true;
+  for (const el of panel.querySelectorAll("[data-proxy-state] strong")) el.textContent = "—";
+  const notice = panel.querySelector<HTMLElement>("[data-proxy-notice]")!;
+  notice.textContent = "请先登录并核对当前账号。";
+  notice.hidden = Boolean(state.account?.logged_in);
+  if (settingsSection()?.classList.contains("active")) void loadProxySettings();
+}
+
 function bindProxyPanel(): void {
   const panel = document.getElementById("settings-proxy-panel");
   if (!panel || panel.dataset.bound === "true") return;
   panel.dataset.bound = "true";
-  const input = panel.querySelector<HTMLInputElement>("[data-proxy-input]");
-  const feedback = panel.querySelector<HTMLElement>("[data-proxy-feedback]");
-
-  const setFeedback = (text: string, tone = "info") => {
-    if (!feedback) return;
-    feedback.hidden = !text;
-    feedback.textContent = text;
-    feedback.dataset.tone = tone;
-  };
-
-  panel.querySelector<HTMLButtonElement>("[data-settings-action='save-proxy']")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget as HTMLButtonElement;
-    if (document.body.classList.contains("job-running")) return;
-    const proxy = String(input?.value || "").trim();
-    if (!proxy) {
-      setFeedback("请输入代理地址；如果要恢复继承链，请点击“清除账号覆盖”。", "error");
-      input?.focus();
-      return;
-    }
-    button.disabled = true;
-    try {
-      await fetchJSON("/api/settings/proxy", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ proxy, clear: false }),
-      });
-      if (input) input.value = "";
-      setFeedback("账号级代理已保存。", "success");
-      await loadProxySettings();
-    } catch (error) {
-      setFeedback(error instanceof Error ? error.message : String(error), "error");
-    } finally {
-      button.disabled = document.body.classList.contains("job-running");
-    }
-  });
-
-  panel.querySelector<HTMLButtonElement>("[data-settings-action='clear-proxy']")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget as HTMLButtonElement;
-    if (document.body.classList.contains("job-running")) return;
-    button.disabled = true;
-    try {
-      await fetchJSON("/api/settings/proxy", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clear: true }),
-      });
-      if (input) input.value = "";
-      setFeedback("账号级代理已清除，已恢复上级继承。", "success");
-      await loadProxySettings();
-    } catch (error) {
-      setFeedback(error instanceof Error ? error.message : String(error), "error");
-    } finally {
-      button.disabled = document.body.classList.contains("job-running");
-    }
-  });
+  proxyControls(panel, false);
+  const input = panel.querySelector<HTMLInputElement>("[data-proxy-input]")!;
+  const feedback = panel.querySelector<HTMLElement>("[data-proxy-feedback]")!;
+  for (const button of panel.querySelectorAll<HTMLButtonElement>("[data-settings-action]")) {
+    button.addEventListener("click", async () => {
+      if (button.disabled || input.disabled || document.body.classList.contains("job-running")) return;
+      const clear = button.dataset.settingsAction === "clear-proxy";
+      const proxy = input.value.trim();
+      feedback.hidden = false;
+      feedback.dataset.tone = "error";
+      if (!clear && !proxy) {
+        feedback.textContent = "请输入代理地址，或点击“清除账号覆盖”恢复继承。";
+        input.focus();
+        return;
+      }
+      const seq = ++proxyLoadSeq;
+      proxyControls(panel, false);
+      feedback.hidden = true;
+      try {
+        const expected_uid = String(state.account?.mid || "");
+        const data = await fetchJSON<ProxySettingsPayload>("/api/settings/proxy", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_uid, clear, proxy: clear ? undefined : proxy }),
+        });
+        if (seq !== proxyLoadSeq) return;
+        if (String(data.uid) !== expected_uid) throw new Error("请重新核对账号和代理设置");
+        input.value = "";
+        renderProxySettings(data);
+        feedback.dataset.tone = "success";
+        feedback.textContent = clear ? "账号级代理已清除，已恢复上级继承。" : "账号级代理已保存。";
+      } catch (error) {
+        if (seq !== proxyLoadSeq) return;
+        feedback.textContent = error instanceof Error ? error.message : String(error);
+        void loadProxySettings();
+      }
+      feedback.hidden = false;
+    });
+  }
 }
-
 function renderProxySettings(data: ProxySettingsPayload): void {
   const panel = document.getElementById("settings-proxy-panel");
   if (!panel) return;
@@ -162,13 +170,8 @@ function renderProxySettings(data: ProxySettingsPayload): void {
   panel.querySelector<HTMLElement>("[data-proxy-source]")!.textContent = sourceLabel(data.effective_source);
   panel.querySelector<HTMLElement>("[data-proxy-effective]")!.textContent = data.effective_proxy || "直连";
   const notice = panel.querySelector<HTMLElement>("[data-proxy-notice]");
-  const clearBtn = panel.querySelector<HTMLButtonElement>("[data-settings-action='clear-proxy']");
-  const saveBtn = panel.querySelector<HTMLButtonElement>("[data-settings-action='save-proxy']");
-  const input = panel.querySelector<HTMLInputElement>("[data-proxy-input]");
-  const editable = data.editable !== false;
-  if (input) input.disabled = !editable;
-  if (saveBtn) saveBtn.disabled = !editable || document.body.classList.contains("job-running");
-  if (clearBtn) clearBtn.disabled = !editable || !data.account_configured || document.body.classList.contains("job-running");
+  const editable = data.editable === true;
+  proxyControls(panel, editable, data.account_configured);
   if (notice) {
     if (!editable) {
       notice.hidden = false;
@@ -192,19 +195,18 @@ function renderProxySettings(data: ProxySettingsPayload): void {
 export async function loadProxySettings(): Promise<ProxySettingsPayload | null> {
   const panel = document.getElementById("settings-proxy-panel");
   if (!panel) return null;
+  if (!state.account?.logged_in || !state.account.mid) return null;
   const seq = ++proxyLoadSeq;
+  proxyControls(panel, false);
   try {
     const data = await fetchJSON<ProxySettingsPayload>("/api/settings/proxy");
-    if (seq !== proxyLoadSeq) return data;
+    if (seq !== proxyLoadSeq) return null;
+    if (String(data.uid) !== String(state.account?.mid)) throw new Error("账号已切换，请刷新账号后重试");
     renderProxySettings(data);
     return data;
   } catch (error) {
     if (seq !== proxyLoadSeq) return null;
-    const effective = panel.querySelector<HTMLElement>("[data-proxy-effective]");
-    if (effective) effective.textContent = "加载失败";
-    panel.querySelectorAll<HTMLButtonElement>("[data-settings-action]").forEach((button) => {
-      button.disabled = true;
-    });
+    panel.querySelector<HTMLElement>("[data-proxy-effective]")!.textContent = "加载失败";
     const notice = panel.querySelector<HTMLElement>("[data-proxy-notice]");
     if (notice) {
       notice.hidden = false;

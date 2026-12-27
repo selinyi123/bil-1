@@ -112,6 +112,15 @@ def require_login(account: dict[str, Any], *, message: str = "请先扫码登录
         raise AppError(ErrorCode.AUTH_REQUIRED, message)
 
 
+def require_matching_uid(account: dict[str, Any], effective_uid: int | None, expected_uid: str | None) -> int:
+    if not effective_uid:
+        raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
+    # 页面和前置校验只能限制执行身份，不能替服务端选择账号。
+    if any(v is not None and str(v) != str(effective_uid) for v in (expected_uid, account.get("mid"))):
+        raise AppError(ErrorCode.ACCOUNT_CHANGED, "当前账号已切换，操作未执行。请刷新账号并核对后再操作。")
+    return effective_uid
+
+
 def require_llm_ready(
     *,
     message: str = "请先保存 LLM 配置并通过连接测试后再执行此操作",
