@@ -58,7 +58,7 @@
 ### `job_get`
 
 - 当前 job：`state`, `action`, `message`, `progress_*`, `result`（含 `login_phase`, `qrcode_refreshed_at`）
-- 登录过程中的主轮询工具
+- 省略 `job_id` 查看当前任务。跟踪登录或查询某次执行时传启动回执的 `job.id`
 
 ### `job_logs_get`
 
@@ -72,7 +72,7 @@
 ### `account_login_qrcode`
 
 - 返回 **PNG 图片** + 短 JSON
-- 仅在登录流程中、码已生成后使用；换码时再调
+- 登录流程中传 `job_id` 获取该任务已生成的二维码，换码时沿用同一编号
 
 ---
 
@@ -81,7 +81,7 @@
 | Tool | 网页 | 要点 |
 |------|------|------|
 | `account_login` | 扫码登录 | 返回 PNG；Job 继续；见 workflows 登录 |
-| `account_login_cancel` | 关扫码 × | **仅** `action=login` 进行中 |
+| `account_login_cancel` | 关扫码 × | 传本次扫码的 `job_id`，仅限 `action=login` 进行中 |
 | `account_logout` | 退出登录 | 之后需登录的写会失败 |
 | `account_ack_at_unread` | @「知道了」 | 参数 `current`（当前未读数） |
 

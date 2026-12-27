@@ -8,8 +8,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.utilities.types import Image
+try:
+    from mcp.server.mcpserver import Image, MCPServer
+except ModuleNotFoundError as exc:
+    if exc.name != "mcp.server.mcpserver":
+        raise
+    from mcp.server.fastmcp import FastMCP as MCPServer, Image
 
 from binggo_mcp.client import BinggoApiError, BinggoClient, as_tool_text
 from binggo_mcp.instructions import INSTRUCTIONS
@@ -22,7 +26,7 @@ from binggo_mcp.jobs import (
 )
 from binggo_mcp.serial import with_serial_lock
 
-mcp = FastMCP(
+mcp = MCPServer(
     "binggo",
     instructions=INSTRUCTIONS,
 )
@@ -251,7 +255,7 @@ async def auto_status_get() -> str:
         return _err(exc)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @with_serial_lock
 async def account_login_qrcode(job_id: int | None = None) -> list[Any]:
     """获取当前登录二维码 PNG（对应扫码弹窗中的图）。
@@ -280,7 +284,7 @@ async def account_login_qrcode(job_id: int | None = None) -> list[Any]:
 # ----- Account actions -----
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @with_serial_lock
 async def account_login() -> list[Any]:
     """扫码登录（对应侧栏「扫码登录」/重新扫码）。

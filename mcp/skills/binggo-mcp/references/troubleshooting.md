@@ -12,7 +12,7 @@
 
 | 现象 | 处理 |
 |------|------|
-| 二维码尚未生成 | 先 `account_login`，稍后再 `account_login_qrcode` |
+| 二维码尚未生成 | 已有登录任务时用原编号查询 `job_get(job_id=…)`，确认仍在进行后再取 `account_login_qrcode(job_id=…)` |
 | 一直 waiting | 请用户确认已扫码；检查是否换码需重新展示图 |
 | 登录前已终态 error | 读 `message`；可 `account_login` 重试 |
 | cancel 报非 login | 当前不是登录任务；不能当通用取消用 |

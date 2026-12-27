@@ -43,7 +43,7 @@ def _format_error_body(status_code: int, body: Any) -> str:
 class BinggoClient:
     def __init__(self, base_url: str = BASE_URL, timeout: float = 120.0) -> None:
         self.base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(base_url=self.base_url, timeout=timeout)
+        self._client = httpx.AsyncClient(base_url=self.base_url, timeout=timeout, trust_env=False)
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -71,6 +71,8 @@ class BinggoClient:
         except httpx.HTTPError as exc:
             raise BinggoApiError(f"HTTP 错误：{exc}") from exc
 
+        if 300 <= response.status_code < 400:
+            raise BinggoApiError("本机控制台不应返回重定向。", status_code=response.status_code)
         if response.status_code >= 400:
             payload: Any
             try:

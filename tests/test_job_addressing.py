@@ -156,6 +156,44 @@ def test_history_retains_warning_signals_even_when_a_large_result_is_trimmed(iso
     assert large not in str(result)
 
 
+def test_mcp_loopback_bypasses_environment_proxy_and_rejects_redirects(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "mcp"))
+    from binggo_mcp.client import BinggoApiError, BinggoClient
+
+    proxied = []
+
+    async def serve(reader, writer):
+        request = await reader.readuntil(b"\r\n\r\n")
+        if request.startswith(b"GET http://"):
+            proxied.append(True)
+        status = b"307 Temporary Redirect" if b"qrcode" in request else b"200 OK"
+        writer.write(b"HTTP/1.1 " + status + b"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async def exercise():
+        async with await asyncio.start_server(serve, "127.0.0.1", 0) as server:
+            async with await asyncio.start_server(serve, "127.0.0.1", 0) as proxy:
+                def url(s):
+                    return f"http://127.0.0.1:{s.sockets[0].getsockname()[1]}"
+
+                monkeypatch.setenv("HTTP_PROXY", url(proxy))
+                monkeypatch.setenv("http_proxy", url(proxy))
+                monkeypatch.setenv("NO_PROXY", "")
+                monkeypatch.setenv("no_proxy", "")
+                client = BinggoClient(url(server), timeout=2)
+                try:
+                    assert await client.get_json("/api/jobs/1") == {}
+                    assert not proxied
+                    with pytest.raises(BinggoApiError):
+                        await client.get_bytes("/api/login/qrcode")
+                finally:
+                    await client.aclose()
+
+    asyncio.run(exercise())
+
+
 def test_mcp_uses_exact_id_and_fails_closed_on_mismatched_reply(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "mcp"))
     from binggo_mcp import jobs

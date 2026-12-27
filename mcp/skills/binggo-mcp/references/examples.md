@@ -22,7 +22,7 @@
 
 1. `account_get`（若已登录，先问是否重登）
 2. `account_login` → **展示图片**
-3. 多次 `job_get` 直到终态
+3. 以该次返回的 `job.id` 调用 `job_get(job_id=…)` 直到终态
 4. `account_get`
 
 **回复要点：** 引导扫码；成功后报昵称。
