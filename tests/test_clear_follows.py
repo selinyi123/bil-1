@@ -27,6 +27,21 @@ def test_get_user_followers_falls_back_to_stat(monkeypatch) -> None:
     assert calls == ["card", "stat"]
 
 
+def test_get_user_followers_keeps_zero_and_stops_at_first_valid_line(monkeypatch) -> None:
+    client = BilibiliClient.__new__(BilibiliClient)
+    calls = []
+
+    def reply(url, **kwargs):
+        calls.append(url)
+        return {"data": {"card": {"fans": "0"}, "follower": 42}}
+
+    monkeypatch.setattr(client, "request_json", reply)
+    assert client.get_user_followers(1) == 0
+    assert len(calls) == 1
+    monkeypatch.setattr(client, "request_json", lambda *a, **kw: {"data": {"follower": 0}})
+    assert client.get_user_followers(1) == 0
+
+
 def test_get_user_followers_returns_none_when_all_lines_fail(monkeypatch) -> None:
     monkeypatch.setattr(BilibiliClient, "request_json", lambda self, url, **kw: {"data": {}})
     client = BilibiliClient.__new__(BilibiliClient)

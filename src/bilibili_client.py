@@ -575,8 +575,7 @@ class BilibiliClient:
             )
             card = (data.get("data") or {}).get("card") or {}
             try:
-                fans = int(card.get("fans"))
-                return fans or None
+                return int(card.get("fans"))
             except (TypeError, ValueError):
                 return None
 
@@ -588,8 +587,7 @@ class BilibiliClient:
             )
             stat = data.get("data") or {}
             try:
-                fans = int(stat.get("follower"))
-                return fans or None
+                return int(stat.get("follower"))
             except (TypeError, ValueError):
                 return None
 
@@ -599,7 +597,7 @@ class BilibiliClient:
                 fans = fetch()
             except Exception:
                 continue
-            if fans:
+            if fans is not None:
                 return fans
         return None
 
