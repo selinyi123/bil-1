@@ -25,10 +25,10 @@
 | 账号级代理 | 无 | accounts/{uid}.json + BINGGO_PROXY 优先；Settings 提供当前账号脱敏查看、覆盖与清除 | ✅ 已适配 |
 | 关注分区 | 无 | 五连与预约共用新增关注判定。默认关闭，仅明确新增的关注可移入分区 | ✅ 已适配 |
 | clear 动态/取关 | 仅 dead link | 默认预演。按账号保存独立清理依据，滚动历史裁剪不影响转发与分区归属 | ✅ 安全强化迁移 |
-| Line 多线路 | 无 | Line 类（valid_line 会话内记忆） | ⚠️ 基础设施完成，长期 registry 未完成 |
+| Line 多线路 | 无 | 粉丝数查询在一次调用内依次尝试 card、relation/stat，返回 0 也算成功。下次查询重新从首选线路开始 | ✅ 按请求处理 |
 | AI 评论 | 无 | 未发现对应实现 | ⚪ 产品决策 |
 | 关注达上限降级 | 无 | 未发现 only_followed 等价状态 | ⚪ 产品决策 |
-| per-account 行为配置 / WAIT / NOTE | 无 | proxy 已账号级化；participate_enhance/notify 仍为全局 | ⚠️ 未完整迁移 |
+| 账号级行为配置 | 无 | 代理、参与文案按账号管理。参与增强、通知各自支持共享或按账号独立保存 | ✅ 已接线 |
 
 ## 已关闭项（不是 bug）
 
@@ -76,11 +76,11 @@
 - **多账号编排**　现有串行轮转覆盖三连和深检，按启动选项启用，不持久化。账号并行和按历史失败调整后续任务的机制不在计划内。见 `SPEC.md` §4.7、`tests/test_account_rotation.py`。
 - **AI 评论 / only_followed 降级 / 随机动态**：评估在当前 B 站环境是否仍有现实价值。
 
-### P2（架构演进）
-- **Line → client-level route registry**：当前 `get_user_followers` 每次新建 `Line`，
-  valid_line 不跨调用保留。建议 `BilibiliClient` 持有长期 registry
-  （user_info/follow/recommendation/dynamic_detail），而不是调用现场临时构造。
-- **账号级配置**　代理及执行身份已按账号绑定。中奖提醒带执行账号 UID 和可用的昵称，通知渠道与参与增强配置仍由各账号共享。
+### 2026-12-27 对原 P2 建议的处置
+
+- **线路选择**　仓库现有实现为 `src/bilibili_client.py` 的 `get_user_followers`，没有旧文档所说的 `Line` 类。保留单次调用内的备用线路，见 `tests/test_clear_follows.py`。按仓库的机制判据，不保留失败历史来调整后续任务的路线。
+- **账号级配置**　参与增强和通知均已按执行账号取快照。首次独立配置不继承共享凭据，删除独立配置后再次使用共享值。测试覆盖同一任务期间修改文件、轮转、切换时的迟到响应和按账号恢复共享。见 `tests/test_account_settings.py`、`tests/test_account_rotation.py`、`tests/test_prize_delivery.py`、`web/frontend/e2e/console-reliability.spec.ts`。
+- 原矩阵中的 WAIT、NOTE 未在当前产品中定义独立行为。动作间隔仍用参与增强的 `action_interval_sec`，通知保留执行账号标识。未新增账号状态机或账号备注字段。
 
 ## 已移除功能
 

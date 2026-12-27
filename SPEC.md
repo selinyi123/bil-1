@@ -61,6 +61,8 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 - BILI_COOKIE env 生效时：`set_active` 拒绝切换、扫码登录仅登记、legacy 收养跳过、`has_login_cookie` 识别 env、logout 返回明确错误。
 - `set_active`/`register_login_cookie`：先写 cookies.txt 再写 active，失败回滚（原子性加固）。
 - 账号级 Proxy：`accounts/{uid}.json`；`get_proxy_url(uid)` 三层优先 env > account > global；proxy.json mtime 热更新。
+- `/api/settings/enhance` 和 `/api/settings/notify` 的 GET、PUT 默认操作共享设置。传入 `account_uid` 只能操作当前生效账号。DELETE 必须指定该账号，删除相应的独立配置后恢复共享。首次打开独立表单从默认值开始，不复制共享凭据。
+- 执行时分别读取 `config/accounts/{uid}.participate_enhance.json` 和 `config/accounts/{uid}.notify.json`。各文件缺失时继承相应共享配置，文件损坏时报告错误。参与线程共享任务启动时的增强配置，深检和推送共用执行账号的一份通知配置。
 - **共享 `ActivityRow` 的账号态字段一律需要溯源**：`activity_status` 由多条路径写入、
   `platform_participated`（`notice.participated`）与 `reserve_reserved`
   （`fetch_reserve_button_status`）来自带登录态的接口，三者都是**账号态事实**却存在共享行。
@@ -90,7 +92,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 ### 4.4 任务模型
 - **写者锁（`src/writer_lock.py`）**：`data/binggo.writer.lock`，跨平台非阻塞文件锁，
   互斥 Job、常规 Web 写操作和有副作用的 CLI。全局 FastAPI 依赖在任务运行时拒绝写操作，允许取消任务和停止调度。
-  新建任务由 `JobRunner.try_start` 取锁，开启调度在后续投递时走任务锁。四个有副作用的 CLI
+  新建任务由 `JobRunner.try_start` 取锁，开启调度在后续投递时走任务锁。有副作用的 CLI
   （participate 及 docs/cli.md 中四个默认预览的维护命令）
   共用同一把锁。`JobRunner` 的单槽只是 Web 进程内互斥，管不到 CLI；跨进程正确性由本锁承担。
   无 `--force`，无阻塞等待；CLI 拿不到锁即退出码 2。与 `binggo_launcher` 的单实例锁
@@ -100,6 +102,9 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   （internal/business/business_partial/cancelled/network）、SSE 事件、启动恢复。
   锁在 worker 线程 finally 中释放，异常路径同样释放。
   `error_kind` 增加 `identity` 分类。
+- 服务启动时先取得同一把写者锁，再标记中断任务和清理超过七天的终态记录。其他写者仍在运行时不接管。
+- 控制台与 MCP 按任务回执编号查询 `GET /api/jobs/{job_id}`，取二维码和取消操作带 `job_id`。历史列表 `GET /api/jobs/recent` 默认 30 条，最多 50 条，仅返回摘要。当前任务发生变化时，仍按原编号核实结果。
+- 手动任务的 `expected_uid`、三连的 `expected_dynamic_ids`、清理的 `expected_partition` 都是可选核对条件。服务端独立确定身份、候选与分区。核对失败时拒绝执行，界面不自动重发。
 - **Job 身份策略（`web/job_runner.JOB_IDENTITY_POLICY`）**：每个 action 必须显式登记，
   未登记者默认按 `bound` 处理并要求 `account_uid`——新增 action 忘了登记会被拒绝启动，
   而不是静默放行。三种策略含义**不可混为一谈**：
@@ -132,7 +137,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 ### 4.5 安全边界
 - 启动器在打开浏览器前核对本机 `/api/runtime` 的服务标识、版本、主机、端口和数据目录。新启动的服务还必须匹配子进程 PID。拒绝跳转、错误响应和非预期服务。
 - `LocalControlPlaneGuard`：/api/* Host 校验（仅 127.0.0.1/localhost/[::1]，DNS rebinding 防护）+ mutation 方法 Origin 校验（非本机 403）。
-- 通知凭据：`SENSITIVE_FIELDS` 全渠道脱敏（含 bot_token/pass/push）；PUT 响应再次 sanitize；`notify.json` 走 `write_text_secret`。
+- 通知接口对凭据和渠道地址脱敏，保存后再次脱敏。同一范围内的掩码才可恢复原值。敏感文件写入前核验临时文件权限，Windows 使用仅当前用户有权访问的 DACL。权限无法保证时停止写入，自检报告旧文件权限问题。
 - `clear_follows` 默认预演，只有显式布尔 `false` 才实际执行。新转发按创建 ID 匹配。历史源 ID 仅在升级证据合格且完整快照内同源唯一时兼容。取关要求同一账号和分区的新增证据，先读快照再写入。白名单同时保护两类动作。
 - 中奖深检读取通知配置，空列表禁用匹配，后命中的规则优先。区分未命中、部分未查完、全部读取失败与推送未获确认。至少一个渠道明确确认送达，并且命中私信会话的未读来信不超过 20 条且序号连续、与快照一致时，才能对该会话标记已读。无需标记与尝试失败分开报告。
 - 通知渠道：`_http_ok` 必须先要求 HTTP 2xx，再按 provider 业务码校验（fail-closed）；飞书官方签名（HMAC key=`timestamp\nsecret`，msg 空）。3xx 不得进入 `sent`。
@@ -201,7 +206,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 
 ## 5. 当前状态
 
-- 测试与构建验证记录（含历史数字）见 docs/14 §6、§11；验收不设固定测试数量门槛（ACCEPTANCE T1）。
+- 测试与构建验证记录（含历史数字）见 docs/14 §6、§11、§12；验收不设固定测试数量门槛（ACCEPTANCE T1）。
 - 历轮审查修复、LAS 迁移接线和前端产品化以当前工作区代码为准；远端推送需以本次发布证据确认。
 - 安装器覆盖安装与 8181 启动属于发布验收项，当前文档不以历史文字代替实际证据。
 - 审计底稿：`docs/14-全量逐函数与漏洞审计-2026-08-12.md`。
@@ -215,7 +220,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   「失败就不推进 checkpoint」被判定为不值得的额外处理。跳过失败、继续下一条即为最终语义。
 - ~~**GET 路径存在维护性写入**~~（**已关闭**）：三处读路径写入已分别处理，
   见 §8 不变量 #14，守卫测试 `tests/test_get_no_write.py`（4 例，均先在旧代码上验红）。
-  - 活动过期 UPDATE → 读时派生（`src/activity_store.derive_payload_for_read`），
+  - 活动过期 UPDATE → 读时派生（`src/activity_store.iter_activity_rows(derive_end=True)`），
     `refresh_expired_activity_statuses()` 删除；
   - `seed_from_candidates_if_empty()` / `ensure_legacy_account()` → 挪入
     `src/app_paths._bootstrap_user_data()`，与既有的种子灌入同处执行；
@@ -223,24 +228,8 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
     （它被 `GET /api/settings/proxy` 走到，仅在已登录时可达，原 gap 未记录）。
   - 验证：全量 `python -m pytest -q` 通过。**测试数量不写进文档**——它每次改动都变，
     写下来只会变成又一处需要维护的陈述（docs/13 已立此规则，此处此前违反过）。
-- **活动列表读取仍是全表加载**：`_filtered_activity_rows` 先把整表读进 Python 再过滤、
-  排序、切页（`ACTIVITY_PAGE_SIZE = 20`），复杂度随活动量线性增长。
-  实测（本机，隔离库，一半活动已过期）：
-
-  | 活动条数 | `/api/activities` | `/api/summary` |
-  |---|---|---|
-  | 100 | 10.8 ms | 18.5 ms |
-  | 1000 | 43.8 ms | 43.3 ms |
-  | 2000 | 76.3 ms | 71.7 ms |
-  | 5000 | 187.2 ms | 171.3 ms |
-
-  拆解（N=2000）：SQL 取行 17ms、`payload_json` 全量 decode 约 30ms、其余约 29ms。
-  **大头是为返回 20 条而解码全部行**，而过滤/排序/计数所需字段全是升格列，
-  无需解码 payload。两条可选路径：只解码当页（省约一半），或过滤/分页下推 SQL
-  （`ix_activities_lottery_time` 已存在）。
-  **当前决定：不做**——本机单人控制台，2000 条时 76ms 无感知。库超过约 2000 条
-  （控制台"共 N 条"）再重评。
-
+- **活动列表仍需扫描活动库**。`src/activity_store.iter_activity_rows` 在同一条 SQLite 查询内逐条转换记录，按需派生过期状态。概览边读边计数，列表保留匹配的展示行用于排序和分页。两者使用相同的可见性判断，读取不产生维护性写入。
+  账号观测、奖品、标题和可参与条件仍依赖行内数据。数据量继续增长时，先核对查询结果和账号隔离，再评估将筛选条件移到 SQL。
 - **多账号编排**（**串行轮转已落地**，其余仍是产品决策）：`participate_triple` 与 `check_prize`
   支持按时间槽逐账号轮转，见 §4.7；并行隔离、账号健康度**已明确否决**（拆单写者不变量 /
   违反机制判据），`clear_follows` 的 Context 化与 `refresh_*` 的账号维度仍未做。
@@ -261,12 +250,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   任何以 `import web.app` 为前提的脚本、测试或工具都在这个前提之下运行。
   （前一版结论"全仓无 import 期 I/O"是错的：当时的检索只匹配 `name = call()` 形式的赋值，
   漏掉了裸函数调用。检索方法本身是缺陷来源，记在这里。）
-- **事件总线的 protected 事件并非绝不丢**（外部复审指出，**此前本节误记为"绝不丢终态"**）：
-  队列被 256 条 protected 事件填满时，`_make_room_locked` 回填上限是
-  `queue_maxsize - reserve = 255`，`keep[:255]` 会截掉最新的那条 protected；
-  incoming 若也是 protected 则走 `put_nowait` 失败分支并记 warning。
-  正确表述是「背压优先丢进度噪声，protected 事件只在队列被 protected 自身填满时才丢，且留日志」。
-  一个 SSE 消费者要卡到积压 256 条终态事件才会触发，**当前不修**，但不得再写成无条件保证。
+- **SSE 事件有界**。最多 32 个订阅，每个队列默认 256 条。先订阅再取快照，异步等待时不长期占用工作线程，断开后释放订阅。满队列先丢旧进度等噪声，尽量保留最近一条调度日志。若全是关键事件，淘汰最早一条并记录警告。任务结果仍可按编号读取。
 - **`classify` 串行是真实的吞吐损失，并发确实有用**（外部复审纠正了前一版的论断）：
   令牌桶的 `acquire()` 取到令牌即返回，网络等待发生在其之后，因此串行链路的实际速率是
   `min(3 rps, 1/RTT)`——RTT 超过约 333 ms 时限速器根本没打满，令牌白白流走。
@@ -275,10 +259,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   **enrich 的池子是对的，classify 的单 client 串行是那一处错**。
   成本模型仍是「请求数 × 限速」——`classify_new_link` 每条链接 3~5 个请求，N 条约 `4N/3` 秒
   是**下界**；降低每条链接的请求数依然是更大的杠杆，但有界并发是真实且未采摘的收益。
-- **`get_engine()` 每次调用都做一次文件系统 realpath**：`db_path().resolve()` 在全局锁内执行，
-  实测 31.5 µs/次，其中 27.7 µs 是 resolve；空 `session_scope()` 共 84.7 µs，三分之一花在解析
-  一条运行期不会变的路径上。55 个调用点，是全应用最热的路径。缓存解析结果即可，
-  重建逻辑（DATA_DIR 变化时换库）保留。
+- `get_engine()` 以数据库绝对路径判断是否重建引擎。仅建引擎时调用 `resolve()`。运行时若改变目录链接的指向，须重启服务。
 - **覆盖率的缺口集中在副作用不可回滚的模块**：全量约 70%。
   但 `lottery_actions` 37.8%（400 语句）、`notify` 37.7%（300）、`bilibili_client` 42.4%（467）、
   `participation` 53.9%（267）——这四个模块合计约 1400 语句，平均覆盖不到一半，
@@ -293,7 +274,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   `SOURCE_OUTPUTS` 派生，守卫 `test_snapshot_filename_registry.py`）。
   彻底的修法是让快照按 source_id 寻址、废掉文件名，需改 10 个数据源模块，**未做**。
 - **粉丝数线路无记忆**：`get_user_followers` 的 card → relation/stat 两线每次调用都从第一条开始，成功线路不跨调用保留。
-- **账号级行为配置**　参与增强与通知渠道仍共用配置。轮转深检已带执行账号 UID 和可用的昵称。
+- 账号级参与增强和通知渠道现可选用独立配置，详见 §4.1。
 - ~~**refresh_all 有更新+部分失败时 result 缺 sources_failed**~~（**已关闭**）：三态现在都返回
   该字段，消息也明示失败数。守卫：`test_refresh_all_progress.py` 三例覆盖全失败 /
   无更新+部分失败 / 有更新+部分失败。
@@ -305,7 +286,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 
 ## 7. 审计状态
 
-当前已知缺陷（A-01~C-07）的严重度、证据、修复顺序与关闭条件见 `docs/14-全量逐函数与漏洞审计-2026-08-12.md`；本文不复制审计寄存器。关闭审计项时更新底稿并附代码位置与测试证据。
+当前已知缺陷（A-01~D-03）的严重度、证据、修复顺序与关闭条件见 `docs/14-全量逐函数与漏洞审计-2026-08-12.md`；本文不复制审计寄存器。关闭审计项时更新底稿并附代码位置与测试证据。
 
 2026-09-11 做过一轮全项目复审（隐藏副作用 / 兼容性 / 性能 / 测试充分性 /
 胶水层 / 架构）。**结论与证据写在 docs/14 审计底稿**，不在本文重复；
@@ -339,7 +320,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 | 6 | 对外部集合分页遍历时不得边遍历边修改；先读完再执行 | `src/clear_follows.PARTITION_PAGE_SIZE` 附近的两段式实现 | `test_clear_follows_partition.py` | ✅ 120 人分区只取关 70 人，且**预演与真实执行数字不一致** |
 | 7 | 写者锁只仲裁**任务级**写者；持锁**不**代表"DB 此刻不会被改"，不得据此写 read-modify-write；也**不**约束平台侧并发——一个 `participate_triple` 任务自己就开 3 个 B 站会话 | `src/writer_lock.py` 模块文档 + §4.4 | `test_writer_lock.py` | — |
 | 8 | 字符串布尔值按字面量判定，不得依赖 `bool()`；`None` 表示"未知"不得被压成 `False` | `src/db/activity_codec._as_bool` / `_as_bool_strict` | `test_sqlite_data_layer.py` | ✅ `bool("false")` 为真，且 `skipped`/`status_classified` 两列原本绕过转换 |
-| 14 | **GET 端点一律不得写库**，无例外：可推导的状态读时派生，一次性引导放启动 | 派生：`src/activity_store.derive_payload_for_read`；引导：`src/app_paths._bootstrap_user_data` | `test_get_no_write.py` | ✅ 四处：`_load_activities_payload` 在 GET 里 UPDATE 过期活动（不受 #7 仲裁）、`GET /api/watch-users` 灌候选名单、`GET /api/accounts` 与 `GET /api/settings/proxy`（经 `_require_local_account`）收养遗留 cookie |
+| 14 | **GET 端点一律不得写库**，无例外：可推导的状态读时派生，一次性引导放启动 | 派生：`src/activity_store.iter_activity_rows(derive_end=True)`；引导：`src/app_paths._bootstrap_user_data` | `test_get_no_write.py` | ✅ 四处：`_load_activities_payload` 在 GET 里 UPDATE 过期活动（不受 #7 仲裁）、`GET /api/watch-users` 灌候选名单、`GET /api/accounts` 与 `GET /api/settings/proxy`（经 `_require_local_account`）收养遗留 cookie |
 | 15 | 选目标读的台账必须是**执行身份**的台账；轮转下活跃身份与执行身份不是同一个号 | `web/activity_service._filtered_activity_rows` 的 `viewer_uid` 参数 | `test_triple_targets_viewer_uid.py` | ✅ 候选一路读 `participation_uid()`，轮转账号据 A 的台账选目标，既漏参与又重复参与；与 #3 同形 |
 | 16 | MCP 只经 HTTP 消费控制面：不得 import `src.*` / `web.*`，且它调用的每个 `/api` 路径必须是真实路由 | `mcp/binggo_mcp/client.py`（唯一出口） | `test_mcp_api_contract.py` | — |
 
