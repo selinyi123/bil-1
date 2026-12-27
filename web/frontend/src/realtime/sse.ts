@@ -4,7 +4,9 @@ import { fetchJSON } from "../api/client";
 import { loadActivities, loadSummary } from "../activities/index";
 import { loadRecentJobs } from "../jobs/history";
 import { ensureAutoPolling, renderAutoLogs, renderAutoDock } from "../auto/index";
-import { appendJobLogChunk, applyRunningJobView, finishJobOnce, handleJobCompletion, mergeJobProgress, startPolling, stopJobPolling, updateJobUI } from "../jobs/index";
+import { appendJobLogChunk, applyRunningJobView, finishJobOnce, handleJobCompletion, hideQrcodeModal, mergeJobProgress, startPolling, stopJobPolling, updateJobUI } from "../jobs/index";
+import { clearActionButtonLoading } from "../utils/motion";
+import { showToast } from "../shell/toast";
 
 function connectionStatus(text: string, online = false) {
   const status = document.getElementById("connection-status");
@@ -84,6 +86,11 @@ export function handleSseMessage(eventName: string, payload: Record<string, any>
     const same = !!current?.id && job.id === current.id;
     if (eventName === "job.created" && (same || Number(job.id) < Number(current?.id))) return;
     if (same && current.state !== "running") return;
+    if (!same && current?.state === "running") {
+      clearActionButtonLoading();
+      if (current.action === "login") hideQrcodeModal();
+      if (job.state !== "running") void loadRecentJobs();
+    }
     if (job.state === "running") {
       applyRunningJobView(job);
     } else if (same) {
@@ -145,7 +152,7 @@ export function startRealtime(reconnect = false) {
             if (current?.state === "running" && current.id && current.id !== payload.id) {
               void fetchJSON<JobStatus>(`/api/jobs/${current.id}`).then(job => {
                 if (job.state !== "running") return handleJobCompletion(job);
-              }).catch(() => {});
+              }).catch(() => showToast("上一个任务的结果暂时无法确认，请核对最近任务", "warning"));
             } else if (reconnect && current?.state !== "running") {
               void Promise.allSettled([loadSummary(), loadActivities(), loadRecentJobs()]);
             }

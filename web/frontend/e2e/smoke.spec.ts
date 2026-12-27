@@ -23,6 +23,9 @@ test.describe("Binggo smoke @smoke", () => {
     await assetOk;
     await sseOk;
     await expect(page).toHaveTitle(/Binggo/);
+    expect(await page.locator('link[rel="stylesheet"],link[rel="preconnect"],script[src]').evaluateAll(
+      els => els.filter(el => new URL(el.getAttribute("href") || el.getAttribute("src")!, location.href).origin !== location.origin)
+    )).toHaveLength(0);
     await expect(page.getByRole("heading", { name: "概览" })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator("#stats-grid")).toBeVisible();
     expect(pageErrors, `uncaught page errors: ${pageErrors.join("; ")}`).toEqual([]);

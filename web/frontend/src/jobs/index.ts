@@ -1089,6 +1089,7 @@ export function updateProgressUI(job: JobStatus) {
   const display = formatJobProgressDisplay(job);
   const percent = Math.max(state.smoothJobPercent, display.percent);
   state.smoothJobPercent = percent;
+  if (logDockBadge && percent > 0) logDockBadge.textContent = `${Math.round(percent)}%`;
   const prev = Number(progressBanner!.dataset.percent || "0");
   progressBanner!.dataset.percent = String(percent);
   if (percent > prev) progressBanner!.classList.add("progress-tick");
@@ -1203,10 +1204,11 @@ export function collectFinishedDynamicIds(job: JobStatus) {
 }
 
 export async function handleJobCompletion(job: JobStatus) {
-  dismissRunningToasts();
+  const isCurrent = state.currentJob?.id === job.id;
+  if (isCurrent) dismissRunningToasts();
 
   const isParticipation = job.action === "participate" || job.action === "participate_triple";
-  if (job.action === "login" && job.state === "success" && !state.qrcodeDismissed) {
+  if (isCurrent && job.action === "login" && job.state === "success" && !state.qrcodeDismissed) {
     renderQrcodeLoginState({
       ...job,
       result: { ...(job.result || {}), login_phase: "success" },
@@ -1234,10 +1236,10 @@ export async function handleJobCompletion(job: JobStatus) {
   } else if (job.state === "cancelled") {
     showToast(sanitizeUserText(job.message) || "任务已取消", "info");
   } else if (job.state === "interrupted") {
-    if (job.action === "login") hideQrcodeModal();
+    if (isCurrent && job.action === "login") hideQrcodeModal();
     showToast(sanitizeUserText(job.message) || "任务中断，请核实执行结果", "warning");
   } else if (job.state === "error") {
-    if (job.action === "login" && !state.qrcodeDismissed) {
+    if (isCurrent && job.action === "login" && !state.qrcodeDismissed) {
       renderQrcodeLoginState({
         ...job,
         result: { ...(job.result || {}), login_phase: "error" },

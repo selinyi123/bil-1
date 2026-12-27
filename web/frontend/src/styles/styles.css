@@ -5953,12 +5953,8 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 }
 
 .progress-banner {
-  position: fixed;
-  top: 87px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 40;
-  width: min(880px, calc(100vw - 28px));
+  margin: 0 0 16px;
+  min-width: 0;
   animation: progress-in 0.42s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -5986,34 +5982,34 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
 .progress-banner-inner {
   position: relative;
-  padding: 20px 24px 18px;
+  padding: 14px 16px;
 }
 
 .progress-banner-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 16px;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .progress-banner-meta {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 10px;
   min-width: 0;
 }
 
 .progress-ring {
   position: relative;
-  width: 48px;
-  height: 48px;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
 }
 
 .progress-ring-svg {
-  width: 48px;
-  height: 48px;
+  width: 100%;
+  height: 100%;
   transform: rotate(-90deg);
 }
 
@@ -6034,6 +6030,9 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 }
 
 .progress-banner-copy {
+  display: flex;
+  gap: 10px;
+  align-items: center;
   min-width: 0;
 }
 
@@ -6041,7 +6040,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   display: inline-flex;
   align-items: center;
   padding: 4px 10px;
-  margin-bottom: 6px;
+  flex-shrink: 0;
   border-radius: var(--radius-pill);
   background: var(--job-chip-bg);
   color: var(--job-chip-text);
@@ -6094,7 +6093,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 }
 
 .progress-track-wrap {
-  margin-bottom: 12px;
+  margin-bottom: 6px;
 }
 
 .progress-track {
@@ -6136,6 +6135,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
 .progress-detail {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--job-detail);
   line-height: 1.55;
@@ -6277,11 +6277,11 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 @keyframes progress-in {
   from {
     opacity: 0;
-    transform: translateX(-50%) translateY(-16px) scale(0.98);
+    transform: translateY(-6px);
   }
   to {
     opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -6914,6 +6914,9 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   .auto-dock.is-running .auto-dock-label,
   .log-dock.is-running .log-dock-label { display: none; }
   .topbar { gap: 10px; }
+  .progress-banner-copy .progress-chip { display: none; }
+  .progress-banner-copy .progress-title { white-space: normal; overflow-wrap: anywhere; font-size: 14px; }
+  .progress-percent-wrap .progress-percent { font-size: 19px; }
   .page-title { font-size: 22px; }
   .auto-dock-panel, .log-dock-panel { right: 16px; }
 }

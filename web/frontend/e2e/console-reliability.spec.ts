@@ -74,6 +74,42 @@ test("reconnect finishes the original job once and ignores delayed events", asyn
   await expect(page.locator("#job-log")).toBeEmpty();
 });
 
+test("reconnecting to a newer terminal job releases the old button and updates the history", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { EventSource: class extends EventTarget {
+      constructor() { super(); Object.assign(window, { events: this }); }
+      close() {}
+    } });
+  });
+  const job = { id: 785, action: "refresh_status", state: "running", message: "本地检查" };
+  const newer = { ...job, id: 786, state: "success", message: "下一次刷新完成" };
+  const stopped = { ...job, state: "interrupted", message: "进程退出，任务中断" };
+  let recovered = false;
+  await page.route("**/api/jobs", route => route.fulfill({ json: { ok: true, job } }));
+  await page.route("**/api/jobs/785", route => route.fulfill({ json: recovered ? stopped : job }));
+  await page.route("**/api/jobs/recent?*", route => route.fulfill({ json: { jobs: recovered ? [newer, stopped] : [job] } }));
+  await gotoOverview(page);
+  await expect(page.locator("#account-hero")).toContainText("连接已通过");
+  const start = page.locator('#section-overview [data-action="refresh_status"]');
+  await start.click();
+  await expect(page.locator("#progress-banner")).toBeVisible();
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.evaluate(() => scrollTo(0, 0));
+    const gap = await page.evaluate(() => document.querySelector("#account-hero")!.getBoundingClientRect().top -
+      document.querySelector("#progress-banner")!.getBoundingClientRect().bottom);
+    expect.soft(gap, "progress should not cover the account").toBeGreaterThanOrEqual(0);
+  }
+  recovered = true;
+  await page.evaluate(next => (window as any).events.dispatchEvent(
+    new MessageEvent("job.snapshot", { data: JSON.stringify(next) })), newer);
+  await expect(page.locator("#job-message")).toContainText(newer.message);
+  await expect(start).toBeEnabled();
+  await expect(start).not.toHaveAttribute("aria-busy", "true");
+  await expect(page.locator("#history-list [data-job-id='785']")).toContainText("已中断");
+  await expect(page.locator("#history-list [data-job-id='786']")).toContainText("已完成");
+});
+
 test("dismissed QR login only cancels the login displayed in this tab", async ({ page, request }) => {
   await setE2EState(request, { account: "logged_out", llm: "not_ready" });
   await page.addInitScript(() => Object.defineProperty(window, "EventSource", { value: undefined }));

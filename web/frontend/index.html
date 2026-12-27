@@ -6,9 +6,6 @@
   <meta name="description" content="Binggo — 聚合 B 站抽奖 UP 合集，增量发现活动、本地管理参与状态，Web 控制台一键参与。" />
   <title>Binggo · B站抽奖助手</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Noto+Serif+SC:wght@400;600;700&display=swap" rel="stylesheet" />
   <script>
     try {
       if (
@@ -21,48 +18,6 @@
   </script>
 </head>
 <body>
-  <div class="progress-banner" id="progress-banner" hidden>
-    <div class="progress-banner-shell">
-      <div class="progress-banner-glow" aria-hidden="true"></div>
-      <div class="progress-banner-inner">
-        <div class="progress-banner-head">
-          <div class="progress-banner-meta">
-            <div class="progress-ring" aria-hidden="true">
-              <svg class="progress-ring-svg" viewBox="0 0 36 36">
-                <circle class="progress-ring-track" cx="18" cy="18" r="15.5" />
-                <circle class="progress-ring-fill" id="progress-ring" cx="18" cy="18" r="15.5" />
-              </svg>
-            </div>
-            <div class="progress-banner-copy">
-              <span class="progress-chip" id="progress-chip">运行中</span>
-              <h2 class="progress-title" id="progress-label">任务运行中…</h2>
-            </div>
-          </div>
-          <div class="progress-percent-wrap">
-            <span class="progress-percent" id="progress-percent">0</span>
-            <span class="progress-percent-suffix">%</span>
-          </div>
-        </div>
-        <div class="progress-track-wrap">
-          <div
-            class="progress-track"
-            id="progress-track"
-            role="progressbar"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow="0"
-            aria-labelledby="progress-label"
-          >
-            <div class="progress-fill" id="progress-fill"></div>
-            <div class="progress-fill-glow" id="progress-fill-glow" aria-hidden="true"></div>
-            <div class="progress-fill-shine" id="progress-fill-shine" aria-hidden="true"></div>
-          </div>
-        </div>
-        <p class="progress-detail" id="progress-detail"></p>
-        <div class="progress-pipeline" id="progress-steps" hidden></div>
-      </div>
-    </div>
-  </div>
   <div class="job-result-banner" id="job-result-banner" role="status" aria-live="polite" aria-atomic="true" hidden>
     <div class="job-result-shell">
       <div class="job-result-head">
@@ -297,6 +252,48 @@
       </header>
 
       <main class="content-area">
+        <div class="progress-banner" id="progress-banner" hidden>
+          <div class="progress-banner-shell">
+            <div class="progress-banner-glow" aria-hidden="true"></div>
+            <div class="progress-banner-inner">
+              <div class="progress-banner-head">
+                <div class="progress-banner-meta">
+                  <div class="progress-ring" aria-hidden="true">
+                    <svg class="progress-ring-svg" viewBox="0 0 36 36">
+                      <circle class="progress-ring-track" cx="18" cy="18" r="15.5" />
+                      <circle class="progress-ring-fill" id="progress-ring" cx="18" cy="18" r="15.5" />
+                    </svg>
+                  </div>
+                  <div class="progress-banner-copy">
+                    <span class="progress-chip" id="progress-chip">运行中</span>
+                    <h2 class="progress-title" id="progress-label">任务运行中…</h2>
+                  </div>
+                </div>
+                <div class="progress-percent-wrap">
+                  <span class="progress-percent" id="progress-percent">0</span>
+                  <span class="progress-percent-suffix">%</span>
+                </div>
+              </div>
+              <div class="progress-track-wrap">
+                <div
+                  class="progress-track"
+                  id="progress-track"
+                  role="progressbar"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow="0"
+                  aria-labelledby="progress-label"
+                >
+                  <div class="progress-fill" id="progress-fill"></div>
+                  <div class="progress-fill-glow" id="progress-fill-glow" aria-hidden="true"></div>
+                  <div class="progress-fill-shine" id="progress-fill-shine" aria-hidden="true"></div>
+                </div>
+              </div>
+              <p class="progress-detail" id="progress-detail"></p>
+              <div class="progress-pipeline" id="progress-steps" hidden></div>
+            </div>
+          </div>
+        </div>
         <section class="view-section active" id="section-overview" data-title="概览" data-subtitle="账号状态、活动统计与快捷操作。">
           <div class="overview-stack">
             <article class="panel onboarding-panel" id="onboarding-panel" hidden>
