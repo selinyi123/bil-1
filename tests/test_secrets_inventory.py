@@ -12,7 +12,7 @@ from src.secrets_inventory import (
 
 
 def test_secret_filenames() -> None:
-    assert SECRET_FILENAMES == frozenset({"cookies.txt", "llm.env"})
+    assert {"cookies.txt", "llm.env", "notify.json", "api_sources.txt"} <= SECRET_FILENAMES
     assert "cookies.txt" in secret_filenames_csv()
 
 

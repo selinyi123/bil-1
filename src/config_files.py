@@ -92,7 +92,7 @@ def load_config_json(name: str) -> dict[str, Any]:
 def save_config_json(name: str, data: dict[str, Any]) -> None:
     """原子写配置文件（仅接受 dict，含默认值合并后的完整结构）。
 
-    notify.json 含凭据，走 write_text_secret（写后权限硬化）。
+    notify.json 含凭据，走 write_text_secret（先验证权限，再写入）。
     """
     if not isinstance(data, dict):
         raise ValueError("配置内容必须是 JSON 对象")

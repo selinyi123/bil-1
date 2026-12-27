@@ -3,6 +3,25 @@ from __future__ import annotations
 from src.config_health import reset_config_health_log_flag_for_tests, run_config_health_checks
 
 
+def test_health_warns_for_legacy_files_and_clears_after_private_save(isolated_home) -> None:
+    from src.secure_files import write_text_secret
+
+    config = isolated_home / "config"
+    (config / "accounts").mkdir()
+    paths = [config / name for name in ("api_sources.txt", "notify.json", "accounts/42.txt", "accounts/42.json")]
+    for path in paths:
+        path.write_text("{}", encoding="utf-8")
+        path.chmod(0o644)
+
+    def flagged_paths():
+        return {item.path for item in run_config_health_checks().findings if item.code == "secret_file_perms"}
+
+    assert flagged_paths() == {str(p) for p in paths}
+    for path in paths:
+        write_text_secret(path, "{}")
+    assert not flagged_paths()
+
+
 def test_health_env_cookie_warning(monkeypatch, isolated_home) -> None:
     reset_config_health_log_flag_for_tests()
     monkeypatch.setenv("BILI_COOKIE", "SESSDATA=x; bili_jct=y")
