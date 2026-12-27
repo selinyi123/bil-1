@@ -55,6 +55,7 @@ export function setAutoDockOpen(open: boolean) {
   state.autoDockOpen = open;
   if (!autoDockPanel || !autoDockToggle) return;
   autoDockPanel.classList.toggle("is-open", open);
+  autoDockPanel.inert = !open;
   autoDockPanel.setAttribute("aria-hidden", String(!open));
   autoDockToggle.setAttribute("aria-expanded", String(open));
   autoDock?.classList.toggle("open", open);
@@ -64,9 +65,9 @@ export function setAutoDockOpen(open: boolean) {
       void autoDockPanel.offsetWidth;
       autoDockPanel.classList.add("is-entering");
     }
-    fetchAutoStatus().catch(() => {});
+    fetchAutoStatus().catch(() => showToast("读取调度状态失败，请稍后再试", "warning"));
+    void fetchAutoSchedule();
     ensureAutoPolling();
-    ensureAutoCountdown();
     tickAutoCountdown();
   } else {
     autoDockPanel.classList.remove("is-entering");
@@ -80,11 +81,6 @@ export function getAutoCountdownSeconds(targetUnix: string | number | null | und
   if (!targetUnix) return null;
   const nowSec = Math.floor((Date.now() + state.autoServerSkewMs) / 1000);
   return Math.max(0, Number(targetUnix) - nowSec);
-}
-
-export function toggleAutoDock(forceOpen?: boolean) {
-  const next = typeof forceOpen === "boolean" ? forceOpen : !state.autoDockOpen;
-  setAutoDockOpen(next);
 }
 
 export function resolveAutoSchedulerText(status: AutoStatus | null | undefined) {
@@ -158,7 +154,12 @@ export function updateAutoCollapsedMeta(status: AutoStatus | null | undefined) {
 
 export function renderAutoDock(status: AutoStatus) {
   if (!status) return;
+  const previous = state.autoScheduler;
   state.autoScheduler = status;
+  if (status.logs) renderAutoLogs(status.logs);
+  if (state.autoDockOpen && previous && getNextSlot(previous)?.at_unix !== getNextSlot(status)?.at_unix) {
+    void fetchAutoSchedule();
+  }
   if (status.server_now_unix) {
     state.autoServerSkewMs = Number(status.server_now_unix) * 1000 - Date.now();
   }
@@ -189,6 +190,7 @@ export function renderAutoDock(status: AutoStatus) {
   const countdownSec = getAutoCountdownSeconds(getNextSlot(status)?.at_unix);
   const urgent = schedulerState === "running" && countdownSec !== null && countdownSec > 0 && countdownSec < 60;
   if (hero) {
+    hero.toggleAttribute("hidden", schedulerState !== "running");
     hero.classList.toggle("is-live", schedulerState === "running");
     hero.classList.toggle("is-urgent", urgent);
   }
@@ -230,23 +232,13 @@ export function renderAutoDock(status: AutoStatus) {
     autoDockStopBtn.hidden = !running;
   }
 
-  if (running || state.autoDockOpen) {
-    if (state.sseHealthy) {
-      ensureAutoCountdown();
-      // SSE 健康时停 2s 轮询，倒计时仍本地跑
-      if (state.autoPollTimer) {
-        window.clearInterval(state.autoPollTimer);
-        state.autoPollTimer = null;
-      }
-    } else {
-      ensureAutoPolling();
-      ensureAutoCountdown();
-    }
-  } else if (!state.sseHealthy) {
-    stopAutoPolling();
-  } else {
-    ensureAutoCountdown();
+  const rotate = document.getElementById("auto-dock-rotate") as HTMLInputElement | null;
+  if (rotate) {
+    if (running || rotate.disabled) rotate.checked = running && Boolean(status.rotate_accounts);
+    rotate.disabled = running;
   }
+  if (running || state.autoDockOpen) ensureAutoPolling();
+  else stopAutoPolling();
 }
 
 export function tickAutoCountdown() {
@@ -262,87 +254,81 @@ export function tickAutoCountdown() {
   updateAutoCollapsedMeta(status);
 }
 
-export function ensureAutoCountdown() {
-  if (state.autoCountdownTimer) return;
-  state.autoCountdownTimer = window.setInterval(tickAutoCountdown, 1000);
-}
+let statusRequest: Promise<void> | null = null;
 
 export function ensureAutoPolling() {
-  if (state.sseHealthy && state.eventSource) {
-    ensureAutoCountdown();
-    return;
-  }
-  if (!state.autoPollTimer) {
-    state.autoPollTimer = window.setInterval(() => {
-      if (state.sseHealthy && state.eventSource) return;
-      fetchAutoStatus().catch(() => {});
-    }, 2000);
-  }
-  ensureAutoCountdown();
-}
-
-export function stopAutoPolling() {
-  if (state.autoPollTimer) {
+  if (state.sseHealthy && state.autoPollTimer) {
     window.clearInterval(state.autoPollTimer);
     state.autoPollTimer = null;
   }
-  if (state.autoCountdownTimer) {
+  if (!state.sseHealthy && !state.autoPollTimer) {
+    state.autoPollTimer = window.setInterval(() => fetchAutoStatus().catch(() => {}), 2000);
+  }
+  if (state.autoScheduler?.state === "running") {
+    if (!state.autoCountdownTimer) state.autoCountdownTimer = window.setInterval(tickAutoCountdown, 1000);
+  } else if (state.autoCountdownTimer) {
     window.clearInterval(state.autoCountdownTimer);
     state.autoCountdownTimer = null;
   }
 }
 
-export async function fetchAutoStatus() {
-  const status = await fetchJSON<AutoStatus>("/api/auto/status");
-  renderAutoDock(status);
-  fetchAutoSchedule().catch(() => {});
-  return status;
+export function stopAutoPolling() {
+  if (state.autoPollTimer) window.clearInterval(state.autoPollTimer);
+  if (state.autoCountdownTimer) window.clearInterval(state.autoCountdownTimer);
+  state.autoPollTimer = null;
+  state.autoCountdownTimer = null;
+}
+
+export function fetchAutoStatus() {
+  if (statusRequest) return statusRequest;
+  const before = state.autoScheduler;
+  statusRequest = fetchJSON<AutoStatus>("/api/auto/status").then(status => {
+    if (state.autoScheduler === before) renderAutoDock(status);
+  }).finally(() => { statusRequest = null; });
+  return statusRequest;
 }
 
 /** 拉取并渲染接下来最近的定时计划（只读展示）。 */
-export async function fetchAutoSchedule() {
-  const data = await fetchJSON<{ slots?: AutoScheduleSlot[] }>("/api/auto/schedule");
-  renderAutoSchedule(data?.slots || []);
-}
-
-export function renderAutoSchedule(slots: AutoScheduleSlot[] | null | undefined) {
-  if (!autoDockPanel) return;
-  let container = autoDockPanel.querySelector(".extra-schedule");
-  if (!container) {
-    container = document.createElement("div");
-    container.className = "extra-schedule";
-    autoDockPanel.appendChild(container);
+let scheduleRequest = 0;
+async function fetchAutoSchedule() {
+  const container = autoDockPanel?.querySelector(".extra-schedule");
+  if (!container) return;
+  const request = ++scheduleRequest;
+  try {
+    const { slots = [] } = await fetchJSON<{ slots?: AutoScheduleSlot[] }>("/api/auto/schedule");
+    if (request !== scheduleRequest) return;
+    container.innerHTML = `<p class="auto-dock-eyebrow">接下来的计划 · 北京时间</p>` + (slots.map(slot => {
+      const when = String(slot.at || "").replace(/^\d{4}-(\d\d-\d\d)[ T](\d\d:\d\d):\d\d$/, "$1 $2");
+      const label = slot.label || slot.action_label || "";
+      const steps = (slot.actions || []).map(a => a?.label || a?.action).filter(Boolean).join(" → ");
+      return `<div class="extra-schedule-item">
+        <span class="extra-schedule-when">${escapeHtml(when)}</span>
+        <span>${escapeHtml(label)}</span>
+        ${steps && steps !== label ? `<span class="extra-schedule-actions">${escapeHtml(steps)}</span>` : ""}
+      </div>`;
+    }).join("") || "暂无定时计划");
+  } catch {
+    if (request === scheduleRequest) container.textContent = "暂时无法读取计划，请稍后重新打开面板";
   }
-  if (!Array.isArray(slots) || !slots.length) {
-    container.innerHTML = '<p class="extra-schedule-empty">暂无定时计划（调度器未配置触发时间）。</p>';
-    return;
-  }
-  container.innerHTML = `
-    <p class="auto-dock-eyebrow" style="margin-top: 14px;">Upcoming</p>
-    <div class="extra-schedule-list">
-      ${slots
-        .map(
-          (slot) => `
-        <div class="extra-schedule-item">
-          <span class="extra-schedule-when">${escapeHtml(String(slot.at || ""))}</span>
-          <span class="extra-schedule-label">${escapeHtml(String(slot.label || slot.action_label || ""))}</span>
-          <span class="extra-schedule-actions">${escapeHtml(
-            (slot.actions || []).map((a) => a?.label || a?.action || "").filter(Boolean).join(" → "),
-          )}</span>
-        </div>`,
-        )
-        .join("")}
-    </div>`;
 }
 
 export async function startAutoScheduler() {
   const rotate = (document.getElementById("auto-dock-rotate") as HTMLInputElement | null)?.checked ?? false;
-  const status = await fetchJSON<{ rotate_accounts?: boolean }>("/api/auto/start", {
+  const confirmed = await openAppConfirm({
+    title: "启动定时调度？",
+    desc: "启动后会自动刷新活动、实际参与抽奖、检查中奖，并按通知设置发送消息。",
+    bullets: [
+      rotate ? "本次请求多账号轮转。多个账号参与同一活动可能违反活动规则。" : "使用执行时生效的账号。切换账号会影响后续任务。",
+      "停止调度只阻止后续任务，已经执行的操作不会撤回。",
+    ],
+    confirmLabel: "启动调度",
+  });
+  if (!confirmed) return;
+  const status = await fetchJSON<AutoStatus>("/api/auto/start", {
     method: "POST",
     body: JSON.stringify({ rotate_accounts: rotate }),
   });
-  await fetchAutoStatus();
-  ensureAutoPolling();
+  renderAutoDock(status);
   // 服务端可能拒绝轮转（账号不足 2 个 / BILI_COOKIE 覆盖身份），以它的回执为准
   if (rotate && !status?.rotate_accounts) {
     showToast("定时调度已启动，但未启用多账号轮转", "info", "详见调度日志");
@@ -353,21 +339,18 @@ export async function startAutoScheduler() {
 
 export async function stopAutoScheduler() {
   const ok = await openAppConfirm({
-    eyebrow: "定时点击",
+    eyebrow: "定时调度",
     title: "确定停止调度？",
-    desc: "停止调度只会停下定时点击监视器，不会取消正在运行的抽奖任务。",
+    desc: "停止后不再启动新的定时任务，正在执行的任务会继续运行。",
     confirmLabel: "停止调度",
     cancelLabel: "继续运行",
   });
   if (!ok) return;
-  await fetchJSON("/api/auto/stop", { method: "POST" });
-  await fetchAutoStatus();
+  renderAutoDock(await fetchJSON<AutoStatus>("/api/auto/stop", { method: "POST" }));
   showToast("定时调度已停止", "info");
 }
 
 export function bindAutoDock() {
-  autoDockToggle?.addEventListener("click", () => toggleAutoDock());
-  document.getElementById("auto-dock-collapse")?.addEventListener("click", () => toggleAutoDock(false));
   autoDockStartBtn?.addEventListener("click", () => {
     const startBtn = autoDockStartBtn as HTMLButtonElement;
     startBtn.disabled = true;
@@ -386,6 +369,14 @@ export function bindAutoDock() {
         stopBtn.disabled = false;
       });
   });
+}
+
+export function renderAutoLogs(logs: Array<Record<string, unknown>>) {
+  state.autoLogs = mergeAutoLogs(state.autoLogs, logs);
+  const list = document.getElementById("auto-log-list");
+  if (list) list.textContent = state.autoLogs.slice(-12).reverse().map(row =>
+    `${String(row.ts || "").slice(5, 19).replace("T", " ")}  ${sanitizeUserText(row.message)}`
+  ).join("\n") || "暂无记录";
 }
 
 export function autoLogKey(row: Record<string, unknown> | null | undefined) {

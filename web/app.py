@@ -318,7 +318,7 @@ def api_ack_at_unread(request: AckAtUnreadRequest) -> dict[str, Any]:
 @app.get("/api/summary", tags=["stable"])
 def api_summary() -> dict[str, Any]:
     payload = get_summary()
-    payload["job"] = runner.get_status().to_dict()
+    payload["job"] = _job_snapshot(None)
     return payload
 
 

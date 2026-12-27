@@ -112,96 +112,6 @@
     </div>
   </dialog>
 
-  <div class="auto-dock" id="auto-dock">
-    <button type="button" class="auto-dock-toggle" id="auto-dock-toggle" aria-expanded="false">
-      <span class="auto-dock-icon" aria-hidden="true">⏱</span>
-      <span class="auto-dock-label">定时点击</span>
-      <span class="auto-dock-toggle-meta" id="auto-dock-toggle-meta" hidden>—</span>
-      <span class="auto-dock-badge" id="auto-dock-badge" hidden>运行中</span>
-    </button>
-    <div class="auto-dock-panel" id="auto-dock-panel" aria-hidden="true">
-      <div class="auto-dock-head">
-        <div class="auto-dock-head-copy">
-          <p class="auto-dock-eyebrow">Auto Scheduler</p>
-          <p class="auto-dock-title">定时点击监视器</p>
-          <p class="auto-dock-message" id="auto-dock-status">尚未启动</p>
-        </div>
-        <button type="button" class="btn btn-secondary btn-compact btn-pill auto-dock-collapse" id="auto-dock-collapse" aria-label="收起">收起</button>
-      </div>
-      <div class="auto-dock-body">
-        <div class="auto-dock-hero">
-          <div class="auto-dock-hero-top">
-            <span class="auto-dock-meta-label">距下一刻度</span>
-            <span class="auto-dock-phase-chip" id="auto-dock-phase">等待中</span>
-          </div>
-          <strong class="auto-dock-countdown" id="auto-dock-countdown">—</strong>
-          <p class="auto-dock-hero-hint" id="auto-dock-hint">—</p>
-        </div>
-        <div class="auto-dock-summary">
-          <div class="auto-dock-summary-row">
-            <span class="auto-dock-meta-label">调度</span>
-            <strong class="auto-dock-job-value" id="auto-dock-scheduler">—</strong>
-          </div>
-          <div class="auto-dock-summary-divider" aria-hidden="true"></div>
-          <div class="auto-dock-summary-row">
-            <span class="auto-dock-meta-label">抽奖任务</span>
-            <strong class="auto-dock-job-value" id="auto-dock-job">—</strong>
-          </div>
-        </div>
-        <div class="auto-dock-pipeline-block">
-          <div class="auto-dock-pipeline-head">
-            <span class="auto-dock-meta-label">刷新批次</span>
-            <span class="auto-dock-pipeline-note">整点串行执行</span>
-          </div>
-          <div class="auto-dock-pipeline" id="auto-dock-pipeline"></div>
-        </div>
-        <label class="auto-dock-rotate" id="auto-dock-rotate-row">
-          <input type="checkbox" id="auto-dock-rotate" />
-          <span class="auto-dock-rotate-copy">
-            <span class="auto-dock-rotate-title">多账号轮转</span>
-            <span class="auto-dock-rotate-hint">每个刻度轮到一个账号；仅本次运行有效，停止即失效</span>
-            <span class="auto-dock-rotate-warn">各账号会参与<b>同一批</b>活动。多个号参与同一抽奖通常违反活动规则，中奖可能被取消，也是较强的账号关联信号；未给每个号配独立代理时还会共用同一出口 IP。</span>
-          </span>
-        </label>
-        <div class="auto-dock-actions">
-          <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-start">启动调度</button>
-          <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-stop" hidden>停止调度</button>
-        </div>
-        <div class="auto-dock-fatal" id="auto-dock-fatal" hidden>
-          <p class="auto-dock-fatal-title">已停机</p>
-          <p class="auto-dock-fatal-text" id="auto-dock-fatal-text"></p>
-        </div>
-        <p class="auto-dock-safety">仅点击五个按钮 · 撞车即停 · 不取消抽奖任务</p>
-      </div>
-    </div>
-  </div>
-
-  <div class="log-dock is-idle" id="log-dock" data-tone="idle">
-    <button type="button" class="log-dock-toggle" id="log-dock-toggle" aria-expanded="false">
-      <span class="log-dock-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
-      </span>
-      <span class="log-dock-label">任务日志</span>
-      <span class="log-dock-badge" id="log-dock-badge" hidden>运行中</span>
-    </button>
-    <div class="log-dock-panel" id="log-dock-panel" aria-hidden="true">
-      <div class="log-dock-head">
-        <div class="log-dock-head-copy">
-          <div class="log-dock-title-row">
-            <p class="log-dock-title">任务日志</p>
-            <span class="log-dock-status is-idle" id="log-dock-status">空闲</span>
-          </div>
-          <p class="log-dock-message" id="job-message">暂无任务</p>
-        </div>
-        <button type="button" class="btn btn-ghost btn-compact btn-pill log-dock-collapse" id="log-dock-collapse" aria-label="收起">收起</button>
-      </div>
-      <div class="log-dock-body" id="log-dock-body">
-        <pre class="log-box" id="job-log"></pre>
-        <span class="log-dock-pin-hint" id="log-dock-pin-hint" hidden>已跟随最新日志</span>
-      </div>
-    </div>
-  </div>
-
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-inner">
@@ -270,11 +180,106 @@
 
     <div class="main-shell">
       <header class="topbar">
-        <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-label="切换侧边栏">☰</button>
+        <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="切换侧边栏">☰</button>
         <div class="topbar-copy">
-          <p class="eyebrow">本地控制台</p>
           <h1 class="page-title" id="page-title">概览</h1>
           <p class="page-subtitle" id="page-subtitle">账号状态、活动统计与快捷操作。</p>
+        </div>
+        <div class="console-tools">
+          <span class="connection-status" id="connection-status" role="status" title="浏览器与本机 Binggo 服务的连接状态">正在连接</span>
+          <div class="auto-dock" id="auto-dock">
+            <button type="button" class="auto-dock-toggle" id="auto-dock-toggle" aria-label="定时调度" aria-controls="auto-dock-panel" aria-expanded="false">
+              <span class="auto-dock-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></span>
+              <span class="auto-dock-label">定时调度</span>
+              <span class="auto-dock-toggle-meta" id="auto-dock-toggle-meta" hidden>—</span>
+              <span class="auto-dock-badge" id="auto-dock-badge" hidden>运行中</span>
+            </button>
+            <div class="auto-dock-panel" id="auto-dock-panel" role="region" aria-label="定时调度" inert aria-hidden="true">
+              <div class="auto-dock-head">
+                <div class="auto-dock-head-copy">
+                  <p class="auto-dock-title">定时调度</p>
+                  <p class="auto-dock-message" id="auto-dock-status">尚未启动</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-compact btn-pill auto-dock-collapse" id="auto-dock-collapse" aria-label="收起定时调度">收起</button>
+              </div>
+              <div class="auto-dock-body">
+                <div class="auto-dock-hero">
+                  <div class="auto-dock-hero-top">
+                    <span class="auto-dock-meta-label">距离下次执行</span>
+                    <span class="auto-dock-phase-chip" id="auto-dock-phase">等待中</span>
+                  </div>
+                  <strong class="auto-dock-countdown" id="auto-dock-countdown">—</strong>
+                  <p class="auto-dock-hero-hint" id="auto-dock-hint">—</p>
+                </div>
+                <div class="auto-dock-summary">
+                  <div class="auto-dock-summary-row">
+                    <span class="auto-dock-meta-label">调度</span>
+                    <strong class="auto-dock-job-value" id="auto-dock-scheduler">—</strong>
+                  </div>
+                  <div class="auto-dock-summary-divider" aria-hidden="true"></div>
+                  <div class="auto-dock-summary-row">
+                    <span class="auto-dock-meta-label">抽奖任务</span>
+                    <strong class="auto-dock-job-value" id="auto-dock-job">—</strong>
+                  </div>
+                </div>
+                <div class="auto-dock-pipeline-block">
+                  <div class="auto-dock-pipeline-head">
+                    <span class="auto-dock-meta-label">刷新批次</span>
+                    <span class="auto-dock-pipeline-note">整点串行执行</span>
+                  </div>
+                  <div class="auto-dock-pipeline" id="auto-dock-pipeline"></div>
+                </div>
+                <div class="extra-schedule"></div>
+                <label class="auto-dock-rotate" id="auto-dock-rotate-row">
+                  <input type="checkbox" id="auto-dock-rotate" />
+                  <span class="auto-dock-rotate-copy">
+                    <span class="auto-dock-rotate-title">多账号轮转</span>
+                    <span class="auto-dock-rotate-hint">按计划轮换账号，停止后重置。请先核对活动规则。</span>
+                    <span class="auto-dock-rotate-warn">多个账号可能参与同一活动，存在违反活动规则、取消中奖资格及关联账号的风险。未单独配置代理时会共用出口 IP。</span>
+                  </span>
+                </label>
+                <div class="auto-dock-actions">
+                  <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-start">启动调度</button>
+                  <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-stop" hidden>停止调度</button>
+                </div>
+                <div class="auto-dock-fatal" id="auto-dock-fatal" hidden>
+                  <p class="auto-dock-fatal-title">已停机</p>
+                  <p class="auto-dock-fatal-text" id="auto-dock-fatal-text"></p>
+                </div>
+                <p class="auto-dock-safety">启动后会实际参与抽奖，并按配置发送中奖通知。遇到任务冲突时跳过本次。</p>
+                <details class="auto-log">
+                  <summary>调度记录</summary>
+                  <div id="auto-log-list">暂无记录</div>
+                </details>
+              </div>
+            </div>
+          </div>
+
+          <div class="log-dock is-idle" id="log-dock" data-tone="idle">
+            <button type="button" class="log-dock-toggle" id="log-dock-toggle" aria-label="任务日志" aria-controls="log-dock-panel" aria-expanded="false">
+              <span class="log-dock-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
+              </span>
+              <span class="log-dock-label">任务日志</span>
+              <span class="log-dock-badge" id="log-dock-badge" hidden>运行中</span>
+            </button>
+            <div class="log-dock-panel" id="log-dock-panel" role="region" aria-label="任务日志" inert aria-hidden="true">
+              <div class="log-dock-head">
+                <div class="log-dock-head-copy">
+                  <div class="log-dock-title-row">
+                    <p class="log-dock-title">任务日志</p>
+                    <span class="log-dock-status is-idle" id="log-dock-status">空闲</span>
+                  </div>
+                  <p class="log-dock-message" id="job-message">暂无任务</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-compact btn-pill log-dock-collapse" id="log-dock-collapse" aria-label="收起任务日志">收起</button>
+              </div>
+              <div class="log-dock-body" id="log-dock-body">
+                <pre class="log-box" id="job-log" tabindex="0" aria-label="任务日志内容"></pre>
+                <span class="log-dock-pin-hint" id="log-dock-pin-hint" hidden>已跟随最新日志</span>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
 

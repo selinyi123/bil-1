@@ -27,7 +27,7 @@ test.describe("Frontend contract safety", () => {
       submitted = true;
       await route.fulfill({ json: { ok: true, job: { id: 9902, state: "running", action: "participate" } } });
     });
-    await page.route("**/api/jobs/current", async (route) => {
+    await page.route("**/api/jobs/9902", async (route) => {
       if (!submitted) return route.continue();
       await route.fulfill({ json: {
         id: 9902, state: "error", action: "participate", message: "写入结果未知，未自动重发",
@@ -57,7 +57,9 @@ test.describe("Frontend contract safety", () => {
     let requestBody: unknown;
     await page.route("**/api/jobs", async (route) => {
       requestBody = route.request().postDataJSON();
-      await route.fulfill({ json: { ok: true } });
+      await route.fulfill({ json: { ok: true, job: {
+        id: 9903, state: "success", action: "clear_follows", message: "预演完成", result: { dry_run: true },
+      } } });
     });
     await panel.locator("[data-extra-tool='clear_dry']").click();
     await expect.poll(() => requestBody).toMatchObject({
@@ -203,7 +205,7 @@ test.describe("Frontend contract safety", () => {
         body: JSON.stringify({ ok: true, job: { id: 9901, state: "running", action: "participate" } }),
       });
     });
-    await page.route("**/api/jobs/current", async (route) => {
+    await page.route("**/api/jobs/9901", async (route) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",

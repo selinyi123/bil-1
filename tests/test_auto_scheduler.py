@@ -42,6 +42,22 @@ def _bind_resolve(runner: MagicMock, status_factory) -> None:
     runner.resolve_job_status.side_effect = resolve
 
 
+def test_scheduler_sanitizes_both_snapshot_and_live_log(monkeypatch, isolated_home):
+    from web.auto_scheduler import event_hub
+
+    scheduler = AutoScheduler()
+    events = []
+    monkeypatch.setattr(event_hub, "publish", lambda name, data: events.append((name, data)))
+    marker = "should-not-be-shown"
+    message = f"检查失败 api_key={marker}"
+    scheduler._status.message = message
+    scheduler._log("warn", message)
+    snapshot = scheduler.get_status()
+    assert events[0][0] == "auto.log"
+    assert "检查失败" in snapshot["logs"][-1]["message"]
+    assert marker not in str(snapshot) and marker not in str(events)
+
+
 def test_allowed_actions_are_exactly_the_five_registered() -> None:
     """白名单是调度器能点的全集：新增动作必须在此显式登记，不得靠默认放行。"""
     assert ALLOWED_CLICK_ACTIONS == frozenset(

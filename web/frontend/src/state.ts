@@ -23,7 +23,6 @@ export const state: AppState = {
   activeJobKey: "",
   jobResultTimer: null,
   watchUsers: null,
-  lastJobAttempt: null,
   onboardingCelebrating: false,
   statValues: {},
   currentJob: null,

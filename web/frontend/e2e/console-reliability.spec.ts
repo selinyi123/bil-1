@@ -5,6 +5,101 @@ test.beforeEach(async ({ request }) => {
   await setE2EState(request, { account: "logged_in", llm: "ready" });
 });
 
+test("keyboard opens one panel at a time and Escape returns focus", async ({ page }) => {
+  await gotoOverview(page);
+  for (const name of ["auto-dock", "log-dock"]) {
+    const toggle = page.locator(`#${name}-toggle`);
+    const panel = page.locator(`#${name}-panel`);
+    await toggle.press("Enter");
+    await expect(page.locator(`#${name}-collapse`)).toBeFocused();
+    await expect(toggle).toHaveAttribute("aria-controls", `${name}-panel`);
+    await expect(panel).toHaveAttribute("aria-hidden", "false");
+    await page.keyboard.press("Escape");
+    await expect(toggle).toBeFocused();
+    await expect(panel).toHaveJSProperty("inert", true);
+  }
+  await page.locator("#auto-dock-toggle").click();
+  await page.locator("#log-dock-toggle").click();
+  await expect(page.locator("#auto-dock-panel")).toHaveAttribute("aria-hidden", "true");
+  await page.locator("#page-title").click();
+  await expect(page.locator("#log-dock-panel")).toHaveAttribute("aria-hidden", "true");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const menu = page.locator("#sidebar-toggle");
+  await expect(page.locator("#sidebar")).toHaveJSProperty("inert", true);
+  await menu.press("Enter");
+  await expect(page.locator("#sidebar .nav-item.active")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+});
+
+test("reconnect finishes the original job once and ignores delayed events", async ({ page }) => {
+  await page.addInitScript(() => {
+    const streams: EventTarget[] = [];
+    Object.assign(window, { streams, EventSource: class extends EventTarget {
+      constructor() { super(); streams.push(this); }
+      close() {}
+    } });
+  });
+  const emit = (name: string, data: object, index = 0) => page.evaluate(({ name, data, index }) => {
+    const stream = (window as any).streams[index];
+    if (name === "error") stream.onerror();
+    else stream.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(data) }));
+  }, { name, data, index });
+  let summaries = 0;
+  page.on("request", r => { if (r.url().endsWith("/api/summary")) summaries++; });
+  const job = { id: 771, action: "refresh_status", state: "running", message: "正在检查" };
+  await page.route("**/api/jobs/771", route => route.fulfill({ json: job }));
+  await gotoOverview(page);
+  await expect.poll(() => page.evaluate(() => (window as any).streams.length)).toBe(1);
+  await emit("job.snapshot", job);
+  await expect(page.locator("#job-message")).toHaveText(job.message);
+  await expect(page.locator("#log-dock-toggle")).toHaveAttribute("aria-expanded", "false");
+  await emit("job.log", { id: 770, chunk: "旧任务" });
+  await expect(page.locator("#job-log")).not.toContainText("旧任务");
+  await emit("error", {});
+  await expect(page.locator("#connection-status")).toContainText("重连");
+  await expect.poll(() => page.evaluate(() => (window as any).streams.length), { timeout: 8000 }).toBe(2);
+  const done = { ...job, state: "success", message: "完成检查", log: "已结束" };
+  await emit("job.snapshot", done, 1);
+  await emit("job.terminal", { ...done, finished_at: "2026-12-27T10:00:00Z" }, 1);
+  await emit("job.progress", { id: job.id, message: "过期" }, 1);
+  await emit("job.created", { ...job, id: 772 });
+  await expect(page.locator("#job-message")).toHaveText(done.message);
+  await expect(page.locator("#connection-status")).toContainText("实时");
+  await expect.poll(() => summaries).toBe(2);
+  await emit("job.created", { ...job, id: 772, message: "新任务" }, 1);
+  await emit("job.terminal", done, 1);
+  await expect(page.locator("#job-message")).toHaveText("新任务");
+  await expect(page.locator("#job-log")).toBeEmpty();
+});
+
+test("dismissed QR login only cancels the login displayed in this tab", async ({ page, request }) => {
+  await setE2EState(request, { account: "logged_out", llm: "not_ready" });
+  await page.addInitScript(() => Object.defineProperty(window, "EventSource", { value: undefined }));
+  const job = { id: 804, state: "running", action: "login", result: { qrcode_refreshed_at: 4 } };
+  const cancel: string[] = [];
+  const images: string[] = [];
+  await page.route("**/api/jobs", route => route.fulfill({ json: { ok: true, job } }));
+  await page.route("**/api/jobs/804", route => route.fulfill({ json: job }));
+  await page.route("**/api/jobs/current", route => route.fulfill({ json: { state: "idle" } }));
+  await page.route("**/api/login/qrcode?*", route => {
+    images.push(new URL(route.request().url()).searchParams.get("job_id") || "");
+    return route.fulfill({ status: 404 });
+  });
+  await page.route("**/api/jobs/cancel**", route => {
+    cancel.push(new URL(route.request().url()).searchParams.get("job_id") || "");
+    return route.fulfill({ json: { ok: true, job: { ...job, state: "cancelled" } } });
+  });
+  await gotoOverview(page);
+  await page.locator("#sidebar-login").click();
+  await expect.poll(() => images).toEqual(["804", "804"]);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => cancel).toEqual(["804"]);
+  await expect(page.locator("#log-dock-status")).toHaveText("已取消");
+  await expect(page.locator("#sidebar-login")).toBeEnabled();
+});
+
 test("a temporary outage keeps verified identity but an explicit expiry clears it", async ({ page }) => {
   await gotoOverview(page);
   const profile = page.locator("#sidebar-account-card");
@@ -24,6 +119,109 @@ test("a temporary outage keeps verified identity but an explicit expiry clears i
   await page.locator("#sidebar-refresh-account").click();
   await expect(page.locator("#sidebar-login")).toBeVisible();
   await expect(profile).not.toContainText("E2E User");
+});
+
+test("scheduled participation is explicit and rotation resets after stopping", async ({ page }) => {
+  let running = false;
+  const starts: object[] = [];
+  const status = () => ({
+    state: running ? "running" : "idle", rotate_accounts: running,
+    logs: [{ ts: "2026-12-27T12:30:00", message: "已有任务在运行，跳过本次" }],
+  });
+  await page.route("**/api/auto/status", r => r.fulfill({ json: status() }));
+  await page.route("**/api/auto/start", r => {
+    starts.push(r.request().postDataJSON());
+    running = true;
+    return r.fulfill({ json: status() });
+  });
+  await page.route("**/api/auto/stop", r => {
+    running = false;
+    return r.fulfill({ json: status() });
+  });
+  await gotoOverview(page);
+  await expect(page.locator("#connection-status")).toHaveText("实时更新");
+  await page.locator("#auto-dock-toggle").click();
+  await expect(page.locator(".auto-dock-hero")).toBeHidden();
+  await expect(page.locator(".extra-schedule-item")).toHaveCount(3);
+  await expect(page.locator("#auto-dock-panel")).not.toContainText("撞车即停");
+  await page.locator("#auto-dock-rotate").check();
+  await page.locator("#auto-dock-start").click();
+  const dialog = page.locator("#app-confirm-modal");
+  await expect(dialog).toContainText("实际参与");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#auto-dock-panel")).toBeVisible();
+  expect(starts).toEqual([]);
+  await page.locator("#auto-dock-start").click();
+  await page.locator("#app-confirm-yes").click();
+  await expect(page.locator("#auto-dock-rotate")).toBeDisabled();
+  expect(starts).toEqual([{ rotate_accounts: true }]);
+  await page.locator("#auto-dock-stop").click();
+  await page.locator("#app-confirm-yes").click();
+  await expect(page.locator("#auto-dock-rotate")).toBeEnabled();
+  await expect(page.locator("#auto-dock-rotate")).not.toBeChecked();
+  await page.locator("#auto-dock-panel summary").click();
+  await expect(page.locator("#auto-log-list")).toContainText("跳过本次");
+});
+
+test("a delayed job receipt cannot undo a terminal event or overwrite a settings edit", async ({ page }) => {
+  let finishPost!: () => void;
+  const hold = new Promise<void>(resolve => { finishPost = resolve; });
+  const job = { id: 1091, action: "refresh_status", state: "running" };
+  let posted = false;
+  await page.route("**/api/jobs", async route => {
+    posted = true;
+    await hold;
+    await route.fulfill({ json: { ok: true, job } });
+  });
+  await page.addInitScript(() => {
+    Object.assign(window, { EventSource: class extends EventTarget {
+      constructor() { super(); Object.assign(window, { events: this }); }
+      close() {}
+    } });
+  });
+  await gotoOverview(page);
+  await expect(page.locator("#stats-grid > *").first()).toBeVisible();
+  await expect.poll(() => page.evaluate(() => Boolean((window as any).events))).toBe(true);
+  await page.locator('[data-section="settings"]').click();
+  await page.locator("#llm-model-name-input").fill("我的未保存修改");
+  await page.locator('[data-section="overview"]').click();
+  await page.locator('#section-overview [data-action="refresh_status"]').click();
+  await expect.poll(() => posted).toBe(true);
+  const reloaded = page.waitForResponse(r => r.url().endsWith("/api/settings"));
+  await page.evaluate(job => {
+    for (const [name, value] of Object.entries({
+      "job.snapshot": { state: "idle" },
+      "job.created": job,
+      "job.terminal": { ...job, state: "success", message: "终态已送达" },
+    })) (window as any).events.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(value) }));
+  }, job);
+  const received = page.waitForResponse(r => r.url().endsWith("/api/jobs"));
+  finishPost();
+  await Promise.all([received, reloaded]);
+  await expect(page.locator("#job-message")).toHaveText("终态已送达");
+  await expect(page.locator('#section-overview [data-action="refresh_status"]')).toBeEnabled();
+  await expect(page.locator("#llm-model-name-input")).toHaveValue("我的未保存修改");
+});
+
+test("a lost participation start response never offers to replay a write", async ({ page }) => {
+  let starts = 0;
+  await page.route("**/api/jobs", r => { starts++; return r.abort(); });
+  await gotoOverview(page);
+  await openActivities(page);
+  await page.locator('[data-action="participate"]:visible').first().click();
+  await expect(page.locator(".toast").last()).toContainText("请先核实");
+  await expect(page.locator(".toast-action-btn").filter({ hasText: "重试" })).toHaveCount(0);
+  expect(starts).toBe(1);
+});
+
+test("the console stays usable when the first summary fetch fails", async ({ page }) => {
+  await page.route("**/api/summary", r => r.fulfill({ status: 503, json: {} }), { times: 1 });
+  await gotoOverview(page);
+  await expect(page.locator("#connection-status")).toHaveText("实时更新");
+  await expect(page.locator("#stats-grid [data-stat-key=total]")).toContainText("3");
+  await openActivities(page);
+  await expect(page.locator("#activities-body [data-dynamic-id]").first()).toBeVisible();
 });
 
 test("a slow old candidate response cannot replace a newer filtered list", async ({ page }) => {

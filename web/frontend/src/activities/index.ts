@@ -5,7 +5,7 @@ import { state } from "../state";
 import { fetchJSON } from "../api/client";
 import { isSetupComplete } from "../account/index";
 import { activitiesBody, activitiesCards, filterDrawWindowHint, filterResultSummary, pagination, statsGrid } from "../dom";
-import { bindActionButtons, updateJobUI } from "../jobs/index";
+import { bindActionButtons } from "../jobs/index";
 import { showToast } from "../shell/toast";
 import { activityStatusTone, badgeClass, formatFilterSummary, formatHeat, formatLastParticipation, formatLotteryTime, isLotterySoon, lotteryTypeTone } from "../utils/format";
 import { animateStatValue, flashFilterPill, playActivityListEnter, pulseFilterSummary } from "../utils/motion";
@@ -221,11 +221,13 @@ export function renderActivities(payload: ActivitiesPayload) {
   bindActionButtons();
 }
 
+let summaryLoadSeq = 0;
 export async function loadSummary() {
+  const seq = ++summaryLoadSeq;
   const summary = await fetchJSON<SummaryPayload>("/api/summary");
+  if (seq !== summaryLoadSeq) return;
   renderStats(summary);
   renderSources(summary.sources);
-  updateJobUI(summary.job || { state: "idle" });
   return summary.job;
 }
 

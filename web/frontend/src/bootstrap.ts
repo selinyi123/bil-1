@@ -2,14 +2,13 @@
 /** Migrated from web/static/app.js — logic preserved. */
 
 import { state } from "./state";
-import type { JobStatus } from "./types";
 import { bindOnboardingPanel, loadAccount, loadAccountExtras, logoutAccount, requestLogoutConfirm, syncProjectState } from "./account/index";
 import { bindAddAccount } from "./account/add-account";
 import { bindFilterPills, loadActivities, loadSummary } from "./activities/index";
 import { bindAutoDock, fetchAutoStatus, setAutoDockOpen } from "./auto/index";
 import { sidebarLogoutBtn, sidebarRefreshBtn } from "./dom";
 import { bindActionButtons, setLogDockOpen, startPolling } from "./jobs/index";
-import { startRealtime } from "./realtime/sse";
+import { handleSseMessage, startRealtime } from "./realtime/sse";
 import { bindLlmApiKeyToggle, bindParticipateSettings, bindSettingsDirtyTracking, loadSettings, refreshLlmSettings, resetParticipateText, saveLlmSettings, saveParticipateText, testLlmSettings } from "./settings/index";
 import { mountSettingsArchitecture } from "./settings/page";
 import { mountDataSourceSettings } from "./sources/settings";
@@ -63,20 +62,18 @@ export async function init() {
   await mountExtraPanels().catch(() => {});
   placeOperationalPanels();
 
-  await syncProjectState();
-  renderAccountPool().catch(() => {});
-  try {
-    const job = await loadSummary();
-    if (job) state.currentJob = job as JobStatus;
-    await fetchAutoStatus().catch(() => {});
-    loadWatchUsers().catch(() => {});
-    await loadActivities();
-    startRealtime();
-    if (job?.state === "running") startPolling();
-  } catch (error) {
-    const message = error instanceof Error ? error.message || error : String(error);
-    showToast(sanitizeUserText(message) || "数据加载失败", "error");
+  const startup = Promise.allSettled([syncProjectState(), fetchAutoStatus()]);
+  const [initial] = await Promise.allSettled([loadSummary()]);
+  if (initial.status === "fulfilled" && initial.value && !state.currentJob) {
+    handleSseMessage("job.snapshot", initial.value);
   }
+  startRealtime(initial.status === "rejected");
+  startPolling();
+  renderAccountPool().catch(() => {});
+  loadWatchUsers().catch(() => {});
+  const failed = (await startup).find(r => r.status === "rejected");
+  if (failed) showToast(sanitizeUserText(failed.reason?.message) || "部分数据加载失败", "warning");
+  await loadActivities();
   playOverviewEnter();
 }
 

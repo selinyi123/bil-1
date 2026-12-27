@@ -13,7 +13,8 @@ export interface JobStatus {
   progress_message?: string;
   log?: string;
   result?: Record<string, unknown> | null;
-  finished_at?: string | null;
+  started_at?: number | string | null;
+  finished_at?: number | string | null;
   [key: string]: unknown;
 }
 
@@ -75,7 +76,6 @@ export interface AppState {
   activeJobKey: string;
   jobResultTimer: number | null;
   watchUsers: Record<string, unknown> | null;
-  lastJobAttempt: Record<string, unknown> | null;
   onboardingCelebrating: boolean;
   statValues: Record<string, number>;
   currentJob: JobStatus | null;

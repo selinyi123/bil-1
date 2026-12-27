@@ -28,7 +28,6 @@ interface FailureLike {
   message?: string;
   hint?: string;
   actions?: FailureAction[];
-  retryable?: boolean;
 }
 
 interface ActionResult {
@@ -68,7 +67,14 @@ export function buildFailureContext(message: string | undefined, action: string 
 
 export function classifyFailureText(message: string | undefined, action: string | undefined, log = "") {
   const { text, lowered, action: actionName } = buildFailureContext(message, action, log);
-  const displayMessage = sanitizeUserText(message) || sanitizeUserText(log) || "操作失败，请稍后重试";
+  const displayMessage = sanitizeUserText(message) || sanitizeUserText(log) || "操作未完成，请先查看任务日志";
+  // 异步任务可能来自调度或其他标签页。只允许重做无参数的刷新，不复用上一次提交的写入参数。
+  const actions = actionName === "refresh_watch" || actionName === "refresh_status"
+    ? [{ id: actionName, label: "再次刷新" }]
+    : actionName === "refresh_all" || actionName === "refresh_source"
+      ? [{ id: "sources", label: "查看数据源" }]
+      : actionName === "participate" || actionName === "participate_triple"
+        ? [{ id: "activities", label: "查看活动" }] : [];
 
   if (/无可参与|没有可参与|已跳过/.test(text)) {
     return {
@@ -78,7 +84,6 @@ export function classifyFailureText(message: string | undefined, action: string 
       message: displayMessage,
       hint: "",
       actions: [],
-      retryable: false,
     };
   }
   if (/已取消扫码|取消扫码登录|任务已取消/.test(text)) {
@@ -89,7 +94,6 @@ export function classifyFailureText(message: string | undefined, action: string 
       message: displayMessage,
       hint: "",
       actions: [],
-      retryable: false,
     };
   }
   if (actionName === "login" || /二维码|扫码登录|sessdata|确认超时|登录未完成/.test(lowered)) {
@@ -100,7 +104,6 @@ export function classifyFailureText(message: string | undefined, action: string 
       message: displayMessage,
       hint: "请重新发起扫码登录，并在手机上确认。",
       actions: [{ id: "login", label: "重新扫码" }],
-      retryable: true,
     };
   }
   if (/cookie|未登录|请先扫码|登录失效|重新扫码登录|未检测到有效登录/.test(lowered)) {
@@ -111,7 +114,6 @@ export function classifyFailureText(message: string | undefined, action: string 
       message: displayMessage,
       hint: "本地登录状态已失效，请重新扫码。",
       actions: [{ id: "login", label: "去登录" }],
-      retryable: true,
     };
   }
   if (/llm|未配置|连接测试|api key|模型名称|无法连接 llm/.test(lowered)) {
@@ -122,22 +124,16 @@ export function classifyFailureText(message: string | undefined, action: string 
       message: displayMessage,
       hint: "在设置页填写 API Key 与模型名称，保存并通过连接测试。",
       actions: [{ id: "llm", label: "去配置 LLM" }],
-      retryable: true,
     };
   }
   if (/频繁|限流|412|509|风控|-509/.test(lowered)) {
-    const actions = [{ id: "retry", label: "稍后重试" }];
-    if (actionName === "refresh_all" || actionName === "refresh_source") {
-      actions.push({ id: "sources", label: "去数据源页" });
-    }
     return {
       kind: "rate",
       severity: "error",
       title: "请求过于频繁",
       message: displayMessage,
-      hint: "建议等待几分钟后重试，或改用单个数据源更新。",
+      hint: "请稍后查看任务结果，避免频繁操作。",
       actions,
-      retryable: true,
     };
   }
   if (/timeout|ssl|handshake|无法连接|网络|dns|代理|请求超时/.test(lowered)) {
@@ -146,9 +142,8 @@ export function classifyFailureText(message: string | undefined, action: string 
       severity: "error",
       title: "网络异常",
       message: displayMessage,
-      hint: "请检查本机网络、代理或 DNS，然后重试。",
-      actions: [{ id: "retry", label: "重试" }],
-      retryable: true,
+      hint: "请检查网络和代理，在任务日志中核对执行结果。",
+      actions,
     };
   }
   if (/已有任务|正在运行|仍在运行|撞车/.test(text)) {
@@ -159,7 +154,6 @@ export function classifyFailureText(message: string | undefined, action: string 
       message: displayMessage,
       hint: "请等待当前任务结束后再试。",
       actions: [],
-      retryable: false,
     };
   }
   if (/未找到活动|活动 id 无效|缺少 dynamic/.test(lowered)) {
@@ -170,7 +164,6 @@ export function classifyFailureText(message: string | undefined, action: string 
       message: displayMessage,
       hint: "列表可能已过期，刷新活动后再试。",
       actions: [{ id: "refresh_activities", label: "刷新列表" }],
-      retryable: false,
     };
   }
   return {
@@ -178,12 +171,10 @@ export function classifyFailureText(message: string | undefined, action: string 
     severity: "error",
     title: "执行失败",
     message: displayMessage,
-    hint: "若持续失败，可查看右下角任务日志了解详情。",
-    actions: [{ id: "retry", label: "重试" }],
-    retryable: true,
+    hint: "请打开顶部的任务日志核对执行结果。",
+    actions,
   };
 }
-
 export function classifyJobFailure(job: JobStatus) {
   if (job.result?.outcome_unknown || job.message?.includes("写入结果未知")) {
     return {
@@ -193,7 +184,6 @@ export function classifyJobFailure(job: JobStatus) {
       message: sanitizeUserText(job.message) || "操作结果待核实",
       hint: "请先到 B 站核对待确认的操作，直接重试可能重复提交。",
       actions: [],
-      retryable: false,
     };
   }
   return classifyFailureText(job?.message, job?.action, job?.log);
@@ -231,14 +221,16 @@ export async function executeFailureAction(actionId: string | undefined) {
     case "llm":
       scrollToLlmSettings({ focusTest: !isLlmConfigured() });
       break;
-    case "retry":
-      if (state.lastJobAttempt?.action) {
-        try {
-          await startJob(state.lastJobAttempt.action as string, { ...(state.lastJobAttempt.params || {}) });
-        } catch (error) {
-          notifyJobStartError(error, state.lastJobAttempt.action as string, state.lastJobAttempt.params || {});
-        }
+    case "refresh_watch":
+    case "refresh_status":
+      try {
+        await startJob(actionId);
+      } catch (error) {
+        notifyJobStartError(error, actionId);
       }
+      break;
+    case "activities":
+      switchSection("activities");
       break;
     case "sources":
       switchSection("sources");
@@ -251,7 +243,7 @@ export async function executeFailureAction(actionId: string | undefined) {
   }
 }
 
-export function renderFailureActions(container: HTMLElement | null, failure: FailureLike | null, job: JobLike | null) {
+export function renderFailureActions(container: HTMLElement | null, failure: FailureLike | null) {
   if (!container) return;
   const actions = failure?.actions || [];
   if (!actions.length) {
@@ -268,12 +260,6 @@ export function renderFailureActions(container: HTMLElement | null, failure: Fai
     .join("");
   container.querySelectorAll<HTMLElement>("[data-failure-action]").forEach((button) => {
     button.addEventListener("click", () => {
-      if (job?.action) {
-        state.lastJobAttempt = {
-          action: job.action,
-          params: { ...(state.lastJobAttempt?.params || {}) },
-        };
-      }
       executeFailureAction(button.dataset.failureAction);
     });
   });
@@ -283,12 +269,6 @@ export function showFailureToast(failure: FailureLike | null, job: JobLike | nul
   if (!failure || failure.severity === "info") {
     showToast(failure?.message || "提示", "info", failure?.hint || "");
     return;
-  }
-  if (job?.action && failure.retryable !== false) {
-    state.lastJobAttempt = {
-      action: job.action,
-      params: { ...(state.lastJobAttempt?.params || {}) },
-    };
   }
   const actions = (failure.actions || []).map((action) => ({
     label: action.label,
@@ -304,23 +284,21 @@ export function ensureQrcodeModalVisible() {
   window.requestAnimationFrame(() => qrcodeClose?.focus());
 }
 
-export function loadQrcodeImage(refreshedAt: number) {
-  if (!qrcodeImg || !refreshedAt) return;
+function loadQrcodeImage(refreshedAt: number, id: number) {
+  if (!qrcodeImg || !refreshedAt || !id) return;
   const img = qrcodeImg as HTMLImageElement;
-  const url = `/api/login/qrcode?t=${refreshedAt}`;
+  const url = `/api/login/qrcode?t=${refreshedAt}&job_id=${id}`;
   img.onerror = () => {
+    img.onerror = null;
     window.setTimeout(() => {
-      if (!img.src.includes(`t=${refreshedAt}`)) return;
+      if (!qrcodeModal?.open || img.getAttribute("src") !== url) return;
+      img.onerror = () => {
+        if (qrcodeStatus) qrcodeStatus.textContent = "二维码加载失败，请等待刷新或重新扫码。";
+      };
       img.src = `${url}&retry=1`;
     }, 400);
   };
   img.src = url;
-}
-
-export function openQrcodeModalFresh() {
-  ensureQrcodeModalVisible();
-  if (qrcodeImg) qrcodeImg.removeAttribute("src");
-  renderQrcodeLoginState({ result: { login_phase: "waiting" }, message: "正在生成登录二维码…" });
 }
 
 export function resolveLoginPhase(job: JobStatus) {
@@ -379,25 +357,27 @@ export function renderQrcodeLoginState(job: JobStatus) {
 
 export function hideQrcodeModal(manual = false) {
   if (!qrcodeModal) return;
-  if (manual) {
+  const id = Number(qrcodeModal.dataset.jobId);
+  if (manual && state.currentJob?.state === "running" && state.currentJob.action === "login" && id) {
     state.qrcodeDismissed = true;
-    cancelLoginJob();
+    void cancelLoginJob(id);
   }
+  if (qrcodeImg) {
+    qrcodeImg.onerror = null;
+    qrcodeImg.removeAttribute("src");
+  }
+  state.lastQrcodeRefresh = 0;
   if (qrcodeModal.open) qrcodeModal.close();
 }
 
-export async function cancelLoginJob() {
+async function cancelLoginJob(id: number) {
   try {
-    const job = await fetchJSON<JobStatus>("/api/jobs/current");
-    if (job.state === "running" && job.action === "login") {
-      await fetchJSON("/api/jobs/cancel", { method: "POST" });
-      stopJobPolling();
-      setButtonsDisabled(false);
-      updateJobUI({ state: "idle", message: "已取消扫码登录", log: "登录流程已结束" });
-      showToast("已取消扫码登录", "info");
-    }
+    const { job } = await fetchJSON<{ job: JobStatus }>(`/api/jobs/cancel?job_id=${id}`, { method: "POST" });
+    if (Number(state.currentJob?.id) !== id) return;
+    if (job.state !== "running") await finishJobOnce(job);
+    else startPolling();
   } catch (error) {
-    showToast(sanitizeUserText((error as { message?: string }).message || error), "error");
+    showToast(sanitizeUserText((error as Error).message || error), "error");
   }
 }
 
@@ -407,7 +387,7 @@ export function syncLogDockTone(job: JobStatus) {
   let tone = "idle";
   if (jobState === "running") tone = "running";
   else if (jobState === "success") tone = "success";
-  else if (jobState === "error") tone = "error";
+  else if (jobState === "error" || jobState === "interrupted") tone = "error";
 
   logDock.dataset.tone = tone;
   logDock.classList.toggle("is-idle", tone === "idle");
@@ -417,8 +397,8 @@ export function syncLogDockTone(job: JobStatus) {
 
   const statusEl = document.getElementById("log-dock-status");
   if (statusEl) {
-    const labels: Record<string, string> = { idle: "空闲", running: "运行中", success: "已完成", error: "失败" };
-    statusEl.textContent = labels[tone] || "空闲";
+    const labels: Record<string, string> = { idle: "空闲", running: "运行中", success: "已完成", error: "失败", cancelled: "已取消", interrupted: "已中断" };
+    statusEl.textContent = labels[jobState] || "空闲";
     statusEl.className = `log-dock-status is-${tone}`;
   }
   if (logDockBadge) {
@@ -448,8 +428,8 @@ export function setLogDockOpen(open: boolean) {
   state.logDockOpen = open;
   if (!logDockPanel || !logDockToggle) return;
   logDockPanel.classList.toggle("is-open", open);
+  logDockPanel.inert = !open;
   logDockPanel.setAttribute("aria-hidden", String(!open));
-  logDockToggle.hidden = open;
   logDockToggle.setAttribute("aria-expanded", String(open));
   logDock?.classList.toggle("open", open);
   if (open) {
@@ -465,11 +445,6 @@ export function setLogDockOpen(open: boolean) {
     const hint = document.getElementById("log-dock-pin-hint");
     if (hint) hint.hidden = true;
   }
-}
-
-export function toggleLogDock(forceOpen?: boolean) {
-  const next = typeof forceOpen === "boolean" ? forceOpen : !state.logDockOpen;
-  setLogDockOpen(next);
 }
 
 export function participateStepLabelsForType(lotteryType: string) {
@@ -866,13 +841,7 @@ export function showParticipationResult(job: JobStatus) {
       jobResultHint.textContent = "";
     }
   }
-  if (needsFailureHelp && failure && failure.retryable !== false) {
-    state.lastJobAttempt = {
-      action: job.action,
-      params: { ...(state.lastJobAttempt?.params || {}) },
-    };
-  }
-  renderFailureActions(jobResultActions, failure, job);
+  renderFailureActions(jobResultActions, failure);
   if (jobResultBody) {
     jobResultBody.innerHTML = isTriple
       ? renderTripleParticipationResults(result)
@@ -1073,8 +1042,12 @@ export function setButtonsDisabled(disabled: boolean) {
     if (el.dataset.action === "participate_triple") el.disabled = disabled || !canUseTripleTargets();
     if (el instanceof HTMLButtonElement) el.removeAttribute("aria-disabled");
     else el.setAttribute("aria-disabled", String(el.disabled));
-    if (disabled) {
-      el.title = el.dataset.originalTitle || el.title || "任务运行中，暂不可用";
+    if (disabled && !el.title) {
+      el.title = "任务运行中，暂不可用";
+      el.dataset.jobTitle = "true";
+    } else if (!disabled && el.dataset.jobTitle) {
+      el.removeAttribute("title");
+      delete el.dataset.jobTitle;
     }
   });
 }
@@ -1155,69 +1128,56 @@ export function updateProgressUI(job: JobStatus) {
 
 export function updateJobUI(job: JobStatus) {
   jobMessage!.textContent = sanitizeUserText(job.message) || "暂无任务";
-  jobLog!.textContent = sanitizeUserText(job.log) || "";
+  const box = jobLog!;
+  const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 16;
+  const log = sanitizeUserText(job.log) || "";
+  if (log !== box.textContent) box.textContent = log;
   syncLogDockTone(job);
-  if (job.state === "running") {
-    toggleLogDock(true);
-    scrollJobLogToBottom({ showHint: true });
-  } else if (state.logDockOpen) {
-    scrollJobLogToBottom({ showHint: false });
-  }
+  if (state.logDockOpen && follow) scrollJobLogToBottom({ showHint: job.state === "running" });
   setButtonsDisabled(job.state === "running");
   updateProgressUI(job);
 }
 
 export async function startJob(action: string, params: Record<string, any> = {}) {
-  if (!requireSetup(action)) return;
+  if (!requireSetup(action)) return false;
   if (jobStarting) {
     showToast("上一个任务正在启动中，请稍候", "warning");
-    return;
+    return false;
   }
   jobStarting = true;
+  const previous = state.currentJob;
   try {
-  state.lastJobAttempt = { action, params: { ...params } };
-  if (action === "login") {
-    try {
+    if (action === "login") {
+      state.qrcodeDismissed = false;
       const current = await fetchJSON<JobStatus>("/api/jobs/current");
       if (current.state === "running" && current.action === "login") {
-        state.qrcodeDismissed = false;
-        ensureQrcodeModalVisible();
-        const refreshedAt = Number(current.result?.qrcode_refreshed_at) || 0;
-        if (refreshedAt && refreshedAt !== state.lastQrcodeRefresh) {
-          state.lastQrcodeRefresh = refreshedAt;
-          loadQrcodeImage(refreshedAt);
-        }
-        renderQrcodeLoginState(current);
-        startRealtime();
+        applyRunningJobView(current);
         startPolling();
-        return;
+        return true;
       }
-    } catch {
-      /* 继续发起新任务 */
     }
-  }
-  if (action === "participate" || action === "participate_triple") {
-    hideParticipationResult(true);
-    state.smoothJobPercent = 0;
-    state.activeJobKey = "";
-  }
-  toggleLogDock(true);
-  // 错误提示由调用方 notifyJobStartError 统一处理，避免重复 toast
-  await fetchJSON("/api/jobs", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action, params }),
-  });
-  if (action === "login") {
-    state.qrcodeDismissed = false;
-    state.lastQrcodeRefresh = 0;
-    openQrcodeModalFresh();
-  }
-  const current = await fetchJSON<JobStatus>("/api/jobs/current");
-  state.currentJob = current;
-  updateJobUI(current);
-  startRealtime();
-  startPolling();
+    if (action === "participate" || action === "participate_triple") {
+      hideParticipationResult(true);
+      state.smoothJobPercent = 0;
+      state.activeJobKey = "";
+    }
+    const receipt = await fetchJSON<{ job: JobStatus }>("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, params }),
+    }).catch(error => {
+      if (error.httpStatus && error.httpStatus < 500) throw error;
+      return null;
+    });
+    const job = receipt?.job;
+    if (!job?.id) throw new Error("没收到任务启动回执，请先核实任务日志和最近任务，避免重复操作。");
+    // 实时事件可能先于启动回执到达，不让旧回执回滚进度或复活已结束的任务。
+    if (state.currentJob !== previous && Number(state.currentJob?.id) > Number(job.id)) return true;
+    if (job.state !== "running") await finishJobOnce(job);
+    else if (job.id !== state.currentJob?.id) applyRunningJobView(job);
+    startRealtime();
+    startPolling();
+    return true;
   } finally {
     jobStarting = false;
   }
@@ -1266,6 +1226,9 @@ export async function handleJobCompletion(job: JobStatus) {
     }
   } else if (job.state === "cancelled") {
     showToast(sanitizeUserText(job.message) || "任务已取消", "info");
+  } else if (job.state === "interrupted") {
+    if (job.action === "login") hideQrcodeModal();
+    showToast(sanitizeUserText(job.message) || "任务中断，请核实执行结果", "warning");
   } else if (job.state === "error") {
     if (job.action === "login" && !state.qrcodeDismissed) {
       renderQrcodeLoginState({
@@ -1286,25 +1249,21 @@ export async function handleJobCompletion(job: JobStatus) {
   const finishedDynamicIds = collectFinishedDynamicIds(job);
   if (job.action === "login" && job.state === "success") invalidateAccount();
   try {
-    await loadSummary();
-    await syncProjectState();
-    await loadActivities();
+    await Promise.all([loadSummary(), syncProjectState(), loadActivities()]);
     if (job.action === "refresh_watch") {
       await loadWatchUsers();
       if (job.state === "success") pulseWatchSyncCard();
     }
     if (job.action === "refresh_source" && job.state === "success") {
-      const sourceId = (state.lastJobAttempt?.params as Record<string, any> | undefined)?.source_id;
-      flashSourceRow(sourceId);
+      if (job.result?.source_id) flashSourceRow(String(job.result.source_id));
     }
   } catch (error) {
     showToast(String((error as { message?: string }).message || error), "error");
   }
-  clearActionButtonLoading();
   if (job.action === "participate_triple") {
     renderTripleParticipateBar(state.tripleTargets);
   }
-  if (job.action === "login" && job.state === "success") hideQrcodeModal(false);
+  if (job.action === "login" && job.state === "success" && state.currentJob?.id === job.id) hideQrcodeModal();
   try {
     flashActivityRows(finishedDynamicIds);
   } catch {
@@ -1346,17 +1305,16 @@ export function bindActionButtons() {
             return;
           }
         }
-        await startJob(action, params);
+        if (await startJob(action, params)) return;
       } catch (error) {
         notifyJobStartError(error, action, params);
-        setButtonLoading(button, false);
-        if (action === "refresh_source") {
-          setSourceRowUpdating(params.source_id, false);
-        }
-        if (action === "participate_triple") {
-          renderTripleParticipateBar(state.tripleTargets);
-        }
       }
+      setButtonLoading(button, false);
+      if (action === "refresh_source") {
+        setSourceRowUpdating(params.source_id, false);
+      }
+      if (action === "participate_triple") renderTripleParticipateBar(state.tripleTargets);
+      if (state.currentJob?.state === "running") setButtonsDisabled(true);
     });
   });
   // 重渲染后恢复任务运行中的全局锁定（新 DOM 默认启用）
@@ -1370,43 +1328,42 @@ export function resolveJobPollIntervalMs(action: string) {
 }
 
 export function stopJobPolling() {
-  if (state.polling) {
-    window.clearTimeout(state.polling);
-    state.polling = null;
-  }
+  if (state.polling !== null) window.clearTimeout(state.polling);
+  state.polling = null;
 }
 
 export function applyRunningJobView(job: JobStatus) {
+  if (job.id !== state.currentJob?.id) {
+    stopJobPolling();
+    if (qrcodeModal?.open) hideQrcodeModal();
+    state.qrcodeDismissed = false;
+  }
   state.currentJob = job;
   updateJobUI(job);
-  if (job.state === "running" && job.action === "login" && !state.qrcodeDismissed) {
+  if (job.action === "login" && !state.qrcodeDismissed && qrcodeModal) {
+    qrcodeModal.dataset.jobId = String(job.id);
     ensureQrcodeModalVisible();
     renderQrcodeLoginState(job);
     const refreshedAt = Number(job.result?.qrcode_refreshed_at) || 0;
     if (refreshedAt && refreshedAt !== state.lastQrcodeRefresh) {
       state.lastQrcodeRefresh = refreshedAt;
-      loadQrcodeImage(refreshedAt);
+      loadQrcodeImage(refreshedAt, Number(job.id));
     }
   }
 }
 
 export async function finishJobOnce(job: JobStatus) {
-  const key = `${job.id || ""}:${job.action || ""}:${job.state || ""}:${job.finished_at || ""}`;
-  if (key && key === state.lastFinishedJobKey) return;
-  state.lastFinishedJobKey = key;
+  if (!job.id || state.lastFinishedJobKey === String(job.id)) return;
+  state.lastFinishedJobKey = String(job.id);
+  stopJobPolling();
   state.currentJob = job;
+  clearActionButtonLoading();
   updateJobUI(job);
-
-  if (job.action === "login" && (job.state === "cancelled" || job.state === "idle")) {
-    stopJobPolling();
-    setButtonsDisabled(false);
-    hideQrcodeModal(false);
-    if (job.state === "cancelled") {
-      showToast(sanitizeUserText(job.message) || "已取消扫码登录", "info");
-    }
+  if (job.action === "login" && job.state === "cancelled") {
+    hideQrcodeModal();
+    showToast(sanitizeUserText(job.message) || "已取消扫码登录", "info");
     return;
   }
-  stopJobPolling();
   try {
     await handleJobCompletion(job);
   } catch (error) {
@@ -1433,46 +1390,31 @@ export function mergeJobProgress(payload: Record<string, any>) {
 }
 
 export function appendJobLogChunk(chunk: string) {
-  const base = state.currentJob || { state: "running", log: "" };
-  const current = String(base.log || "").trim();
-  const next = current ? `${current}\n${chunk}` : chunk;
-  const nextJob: JobStatus = { ...base, log: next, state: base.state || "running" };
-  state.currentJob = nextJob;
-  updateJobUI(nextJob);
+  const job = state.currentJob;
+  if (!job) return;
+  job.log = [job.log, chunk].filter(Boolean).join("\n").slice(-256 * 1024);
+  updateJobUI(job);
 }
 
 export function startPolling() {
-  // H2：SSE 健康时不双通道
-  if (state.sseHealthy && state.eventSource) return;
-  if (state.polling) return;
+  const id = state.currentJob?.id;
+  if (!id || state.currentJob?.state !== "running" || state.sseHealthy || state.polling !== null) return;
   const poll = async () => {
-    if (state.sseHealthy && state.eventSource) {
-      stopJobPolling();
-      return;
-    }
+    const token = state.polling;
     try {
-      const job = await fetchJSON<JobStatus>("/api/jobs/current");
-      state.currentJob = job;
-      updateJobUI(job);
-      if (job.state === "running") {
-        if (job.action === "login" && !state.qrcodeDismissed) {
-          ensureQrcodeModalVisible();
-          renderQrcodeLoginState(job);
-          const refreshedAt = Number(job.result?.qrcode_refreshed_at) || 0;
-          if (refreshedAt && refreshedAt !== state.lastQrcodeRefresh) {
-            state.lastQrcodeRefresh = refreshedAt;
-            loadQrcodeImage(refreshedAt);
-          }
-        }
-        state.polling = window.setTimeout(poll, resolveJobPollIntervalMs(job.action || ""));
-        return;
-      }
-      stopJobPolling();
-      await finishJobOnce(job);
+      const job = await fetchJSON<JobStatus>(`/api/jobs/${id}`);
+      if (token !== state.polling) return;
+      if (job.id !== id) throw new Error("任务编号不匹配");
+      if (job.state !== "running") return void finishJobOnce(job);
+      applyRunningJobView(job);
+      state.polling = window.setTimeout(poll, resolveJobPollIntervalMs(job.action || ""));
     } catch (error) {
-      console.error(error);
+      if (token !== state.polling) return;
+      if ((error as { httpStatus?: number }).httpStatus === 404) {
+        return void finishJobOnce({ ...state.currentJob, state: "interrupted", message: "已找不到任务记录，请核实执行结果" });
+      }
       state.polling = window.setTimeout(poll, 1500);
     }
   };
-  poll();
+  state.polling = window.setTimeout(poll, 0);
 }

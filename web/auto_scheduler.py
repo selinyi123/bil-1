@@ -1,4 +1,4 @@
-"""定时点击调度器：只向 JobRunner 投递意图，撞车即停，绝不 cancel。"""
+"""定时调度器仅向 JobRunner 投递任务，冲突时跳过本次，不取消在途任务。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Any, Literal
 from src.app_logging import get_logger
 from src.bilibili_auth import resolve_effective_uid
 from src.job_store import get_job
+from src.log_redact import redact_obj, redact_text
 from web.account_service import get_account_profile
 from web.api_errors import AppError, ErrorCode
 from web.auto_config import (
@@ -234,7 +235,8 @@ class AutoScheduler:
             self._status.server_now_unix = int(now.timestamp())
             if not self._status.refresh_pipeline:
                 self._status.refresh_pipeline = _idle_pipeline()
-            return self._status.to_dict()
+            snapshot = self._status.to_dict()
+        return redact_obj(snapshot)
 
     def start(self, *, rotate_accounts: bool = False) -> dict[str, Any]:
         """启动调度器。`rotate_accounts` 只作用于本次运行，不持久化。
@@ -266,7 +268,7 @@ class AutoScheduler:
             self._status.refresh_pipeline = _idle_pipeline()
             self._thread = threading.Thread(target=self._loop, name="binggo-auto-scheduler", daemon=True)
             self._thread.start()
-        self._log("info", "调度器已启动（仅点击 5 个按钮，不干涉抽奖程序其它功能）")
+        self._log("info", "调度器已启动，按计划刷新、参与和检查中奖")
         if rotate:
             self._log("info", f"多账号轮转已启用：{len(pool)} 个账号按刻度依次参与")
             self._warn_if_accounts_share_exit_ip(pool)
@@ -362,7 +364,7 @@ class AutoScheduler:
         self._schedule_auto_snapshot(force=True)
 
     def _log(self, level: str, message: str) -> None:
-        entry = LogEntry(ts=_now_iso(), level=level, message=message)
+        entry = LogEntry(ts=_now_iso(), level=level, message=redact_text(message))
         with self._lock:
             self._logs.append(entry)
         self._publish_auto_log(entry)
