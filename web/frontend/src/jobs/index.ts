@@ -8,6 +8,7 @@ import { invalidateAccount, isLlmConfigured, requireSetup, scrollToLlmSettings, 
 import { buildActivityFilterJobParams, canUseTripleTargets, loadActivities, loadSummary, renderTripleParticipateBar } from "../activities/index";
 import { ACTION_LABELS, COMMENT_OPTIONAL_PATTERNS, FORWARD_REQUIRED_ACTIONS, INTERACT_REQUIRED_ACTIONS, JOB_RESULT_AUTO_DISMISS_MS, JOB_RESULT_EXIT_MS, PARTICIPATE_ACTIVE_KEYWORDS, PARTICIPATE_DONE_KEYWORDS, PARTICIPATE_FAIL_KEYWORDS, PARTICIPATE_PENDING_KEYWORDS, PARTICIPATE_STEP_LABELS, REFRESH_ALL_DS_COUNT, REFRESH_ALL_PIPELINE, REFRESH_ALL_PIPELINE_SUBSTEPS, REFRESH_WATCH_PIPELINE, RESERVE_REQUIRED_ACTIONS, RESERVE_STEP_LABELS, SYNC_TOAST_ACTIONS, jobLog, jobMessage, jobResultActions, jobResultBanner, jobResultBody, jobResultEyebrow, jobResultHint, jobResultIcon, jobResultProgress, jobResultSummary, jobResultTitle, logDock, logDockBadge, logDockPanel, logDockToggle, progressBanner, progressChip, progressDetail, progressFill, progressFillGlow, progressLabel, progressPercent, progressPercentSuffix, progressRing, progressSteps, progressTrack, qrcodeClose, qrcodeFrame, qrcodeImg, qrcodeModal, qrcodeOverlay, qrcodeOverlayIcon, qrcodeOverlayText, qrcodeStatus, qrcodeTitle, sidebarLoginBtn } from "../dom";
 import { startRealtime } from "../realtime/sse";
+import { loadRecentJobs } from "./history";
 import { confirmRefreshAll } from "../shell/confirm";
 import { switchSection } from "../shell/nav";
 import { dismissRunningToasts, showToast } from "../shell/toast";
@@ -1335,6 +1336,7 @@ export function stopJobPolling() {
 export function applyRunningJobView(job: JobStatus) {
   if (job.id !== state.currentJob?.id) {
     stopJobPolling();
+    void loadRecentJobs();
     if (qrcodeModal?.open) hideQrcodeModal();
     state.qrcodeDismissed = false;
   }
@@ -1356,6 +1358,7 @@ export async function finishJobOnce(job: JobStatus) {
   if (!job.id || state.lastFinishedJobKey === String(job.id)) return;
   state.lastFinishedJobKey = String(job.id);
   stopJobPolling();
+  void loadRecentJobs();
   state.currentJob = job;
   clearActionButtonLoading();
   updateJobUI(job);

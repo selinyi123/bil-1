@@ -18,7 +18,7 @@ from src.app_logging import get_logger, setup_logging
 from src.app_paths import __version__, ensure_user_dirs
 from src.bilibili_auth import resolve_effective_uid
 from src.bilibili_login import QR_IMAGE_PATH
-from src.job_store import list_recent_jobs
+from src.job_store import has_unknown_outcome, list_recent_jobs
 from src.log_redact import redact_obj
 from src.llm_client import test_llm_connection
 from src.llm_settings import (
@@ -417,14 +417,17 @@ def api_current_job() -> dict[str, Any]:
 
 def _job_attention(row: dict[str, Any]) -> str:
     result = row["result"] if isinstance(row["result"], dict) else {}
-    completed = result.get("completed")
-    if result.get("outcome_unknown") or (
-        isinstance(completed, list) and any(isinstance(i, dict) and i.get("outcome_unknown") for i in completed)
-    ):
+    if has_unknown_outcome(result):
         return "unknown"
-    if result.get("partial_failure") or result.get("partial") or result.get("sources_failed"):
+    if row["state"] == "interrupted":
+        return "interrupted"
+    if result.get("partial_failure"):
         return "partial"
-    return row["state"] if row["state"] in {"interrupted", "error"} else ""
+    if row["state"] == "error":
+        return "error"
+    if any(result.get(key) for key in ("partial", "sources_failed", "ack_failed", "dm_incomplete", "delivery_unconfirmed")):
+        return "partial"
+    return ""
 
 
 @app.get("/api/jobs/recent", tags=["stable"])

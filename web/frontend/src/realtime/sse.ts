@@ -2,6 +2,7 @@ import type { JobStatus } from "../types";
 import { state } from "../state";
 import { fetchJSON } from "../api/client";
 import { loadActivities, loadSummary } from "../activities/index";
+import { loadRecentJobs } from "../jobs/history";
 import { ensureAutoPolling, renderAutoLogs, renderAutoDock } from "../auto/index";
 import { appendJobLogChunk, applyRunningJobView, finishJobOnce, handleJobCompletion, mergeJobProgress, startPolling, stopJobPolling, updateJobUI } from "../jobs/index";
 
@@ -61,7 +62,7 @@ function fallbackToPolling() {
         try {
           const job = await loadSummary();
           if (job && previous === state.currentJob) handleSseMessage("job.snapshot", job);
-          if (job?.id !== previous?.id) void loadActivities();
+          if (job?.id !== previous?.id) void Promise.allSettled([loadActivities(), loadRecentJobs()]);
           connectionStatus("定时刷新");
         } catch {
           connectionStatus("刷新失败");
@@ -146,7 +147,7 @@ export function startRealtime(reconnect = false) {
                 if (job.state !== "running") return handleJobCompletion(job);
               }).catch(() => {});
             } else if (reconnect && current?.state !== "running") {
-              void Promise.allSettled([loadSummary(), loadActivities()]);
+              void Promise.allSettled([loadSummary(), loadActivities(), loadRecentJobs()]);
             }
           }
           handleSseMessage(name, payload);

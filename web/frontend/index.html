@@ -112,6 +112,19 @@
     </div>
   </dialog>
 
+  <dialog class="confirm-modal" id="history-detail" aria-labelledby="history-title">
+    <form method="dialog" class="confirm-panel confirm-panel-wide">
+      <div class="history-head">
+        <h2 class="section-title" id="history-title">任务详情</h2>
+        <button class="btn btn-secondary btn-compact btn-pill" autofocus>关闭</button>
+      </div>
+      <p class="caption" id="history-meta"></p>
+      <p id="history-message" role="status"></p>
+      <p id="history-advice" hidden></p>
+      <pre class="log-box" id="history-log" tabindex="0" aria-label="任务日志摘要" hidden></pre>
+    </form>
+  </dialog>
+
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-inner">
@@ -323,6 +336,22 @@
                 <button class="btn btn-secondary btn-pill" data-action="refresh_all">一键更新活动链接</button>
                 <button class="btn btn-ghost btn-pill" data-section-jump="activities">查看活动列表</button>
               </div>
+            </article>
+
+            <article class="panel" id="recent-jobs" aria-labelledby="recent-jobs-title">
+              <div class="history-head">
+                <div>
+                  <h2 class="section-title" id="recent-jobs-title">最近任务</h2>
+                  <span class="caption">本机保留 7 天，展示最近 30 条</span>
+                </div>
+                <div class="history-actions">
+                  <button class="btn btn-secondary btn-compact btn-pill" id="history-attention" aria-pressed="false">只看需留意</button>
+                  <button class="btn btn-ghost btn-compact btn-pill" id="history-refresh" aria-label="刷新最近任务">刷新</button>
+                </div>
+              </div>
+              <p id="history-error" role="status" hidden></p>
+              <div id="history-list" aria-busy="true">正在读取任务记录…</div>
+              <button class="btn btn-ghost btn-compact btn-pill" id="history-more" aria-expanded="false" aria-controls="history-list" hidden></button>
             </article>
 
             <article class="panel participate-settings">

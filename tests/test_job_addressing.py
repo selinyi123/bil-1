@@ -90,6 +90,27 @@ def test_history_returns_bounded_summaries_without_logs_or_inputs(isolated_home)
     assert client.get("/api/jobs/recent?limit=5000").status_code == 400
 
 
+def test_history_retains_warning_signals_even_when_a_large_result_is_trimmed(isolated_home):
+    from src.job_store import RESULT_JSON_MAX_BYTES
+
+    large = "x" * RESULT_JSON_MAX_BYTES
+    unknown = _job("error", completed=[{"outcome_unknown": True}], detail=large)
+    partial = _job(sources_failed=1, sources=[
+        {"source_id": "DS-2", "error": large}, {"source_id": "DS-3", "saved": True},
+    ])
+    _job("error", sources_failed=3)
+    _job(ack_failed=1)
+    _job(delivery_unconfirmed=True)
+    _job(partial=True, dm_incomplete=1)
+    client = TestClient(app)
+    rows = client.get("/api/jobs/recent").json()["jobs"]
+    assert [j["attention"] for j in rows] == ["partial", "partial", "partial", "error", "partial", "unknown"]
+    assert client.get(f"/api/jobs/{unknown}").json()["result"]["outcome_unknown"] is True
+    result = client.get(f"/api/jobs/{partial}").json()["result"]
+    assert result["_truncated"] and result["failed_source_ids"] == ["DS-2"]
+    assert large not in str(result)
+
+
 def test_mcp_uses_exact_id_and_fails_closed_on_mismatched_reply(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "mcp"))
     from binggo_mcp import jobs

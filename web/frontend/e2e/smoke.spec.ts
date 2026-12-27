@@ -100,7 +100,7 @@ test.describe("Binggo smoke @smoke", () => {
     await expect
       .poll(
         async () => {
-          const current = await request.get("/api/jobs/current");
+          const current = await request.get(`/api/jobs/${body.job.id}`);
           expect(current.ok()).toBeTruthy();
           const job = await current.json();
           return job.state;
@@ -108,6 +108,14 @@ test.describe("Binggo smoke @smoke", () => {
         { timeout: 15_000, intervals: [100, 200, 500] },
       )
       .toBe("success");
+    const entry = page.locator(`#recent-jobs [data-job-id="${body.job.id}"]`);
+    await expect(entry).toContainText("已完成");
+    await page.reload();
+    await entry.click();
+    await expect(page.locator("#history-title")).toContainText(`#${body.job.id}`);
+    await expect(page.locator("#history-message")).toContainText("已完成");
+    await page.keyboard.press("Escape");
+    await expect(entry).toBeFocused();
   });
 
   test("5 settings panels load", async ({ page, request }) => {

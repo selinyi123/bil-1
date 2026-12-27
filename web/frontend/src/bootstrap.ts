@@ -8,6 +8,7 @@ import { bindFilterPills, loadActivities, loadSummary } from "./activities/index
 import { bindAutoDock, fetchAutoStatus, setAutoDockOpen } from "./auto/index";
 import { sidebarLogoutBtn, sidebarRefreshBtn } from "./dom";
 import { bindActionButtons, setLogDockOpen, startPolling } from "./jobs/index";
+import { bindHistory } from "./jobs/history";
 import { handleSseMessage, startRealtime } from "./realtime/sse";
 import { bindLlmApiKeyToggle, bindParticipateSettings, bindSettingsDirtyTracking, loadSettings, refreshLlmSettings, resetParticipateText, saveLlmSettings, saveParticipateText, testLlmSettings } from "./settings/index";
 import { mountSettingsArchitecture } from "./settings/page";
@@ -52,6 +53,7 @@ export async function init() {
   bindWatchUsers();
   bindOnboardingPanel();
   bindActionButtons();
+  bindHistory();
   bindAddAccount();
   bindDiagnosticsExport();
   bindCheckUpdates();

@@ -72,6 +72,16 @@ def _sanitize_param_value(value: Any, *, depth: int) -> Any:
     return str(value)[:PARAM_VALUE_MAX_LEN]
 
 
+def has_unknown_outcome(result: dict[str, Any]) -> bool:
+    if result.get("outcome_unknown"):
+        return True
+    for key in ("completed", "items"):
+        rows = result.get(key)
+        if isinstance(rows, list) and any(isinstance(row, dict) and row.get("outcome_unknown") for row in rows):
+            return True
+    return False
+
+
 def dumps_result_json(result: dict[str, Any] | None) -> str | None:
     if result is None:
         return None
@@ -82,11 +92,21 @@ def dumps_result_json(result: dict[str, Any] | None) -> str | None:
     if len(raw) <= RESULT_JSON_MAX_BYTES:
         return text
     keep_keys = ("login_phase", "skipped", "joined", "failed", "from_auto", "qrcode_refreshed_at",
-                 "partial_failure", "outcome_unknown", "failed_dynamic_id", "partial", "sources_failed")
-    slim: dict[str, Any] = {"_truncated": True, "keys": sorted(str(k) for k in result.keys())}
+                 "partial_failure", "failed_dynamic_id", "partial", "sources_failed", "ack_failed",
+                 "dm_incomplete", "delivery_unconfirmed", "source_id")
+    slim: dict[str, Any] = {"_truncated": True, "keys": sorted(str(k)[:64] for k in result)[:50]}
     for key in keep_keys:
-        if key in result:
-            slim[key] = result[key]
+        value = result.get(key)
+        if isinstance(value, (int, float, str)):
+            slim[key] = value[:128] if isinstance(value, str) else value
+    if has_unknown_outcome(result):
+        slim["outcome_unknown"] = True
+    sources = result.get("sources")
+    if isinstance(sources, list):
+        slim["failed_source_ids"] = [
+            str(row["source_id"])[:32] for row in sources[:50]
+            if isinstance(row, dict) and row.get("source_id") and "error" in row
+        ]
     return dumps_json(slim)
 
 
@@ -257,7 +277,7 @@ def get_latest_job() -> dict[str, Any] | None:
 
 
 def list_recent_jobs(limit: int = 10) -> list[dict[str, Any]]:
-    """按 id 降序，供 diagnostics；不是对外历史 API。"""
+    """按 id 降序供本机诊断与控制台取数，返回给浏览器前由 API 选择公开字段。"""
     capped = max(1, min(int(limit), 50))
     with session_scope() as session:
         rows = session.exec(select(JobRow).order_by(col(JobRow.id).desc()).limit(capped)).all()

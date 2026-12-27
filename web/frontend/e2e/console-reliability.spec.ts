@@ -224,6 +224,54 @@ test("the console stays usable when the first summary fetch fails", async ({ pag
   await expect(page.locator("#activities-body [data-dynamic-id]").first()).toBeVisible();
 });
 
+test("recent jobs reveal only the selected result and explain issues without resubmitting", async ({ page }) => {
+  const base = { action: "refresh_status", state: "success", source: "ui", account_uid: "42",
+    started_at: 1798000000, finished_at: 1798000030, attention: "", label: "刷新状态" };
+  const jobs = [
+    { ...base, id: 33, label: "最新任务" },
+    { ...base, id: 32, label: "三连参与", state: "error", attention: "unknown", action: "participate_triple" },
+    { ...base, id: 31, label: "更新活动", source: "auto", attention: "partial", action: "refresh_all" },
+    { ...base, id: 30 }, { ...base, id: 29 },
+  ];
+  const reads: string[] = [], writes: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/jobs") && request.method() !== "GET") writes.push(path);
+  });
+  await page.route("**/api/jobs/recent**", r => r.fulfill({ json: { jobs } }));
+  await page.route(/\/api\/jobs\/\d+$/, r => {
+    const id = r.request().url().split("/").pop()!;
+    reads.push(id);
+    const result = id === "31" ? { sources: [{ source_id: "DS-3", error: "检查失败" }] } : { outcome_unknown: true };
+    return r.fulfill({ json: { ...jobs.find(j => j.id === Number(id)), message: "记录 " + id,
+      log: "<b>按原样显示</b>", result } });
+  });
+  await gotoOverview(page);
+  const panel = page.locator("#recent-jobs");
+  await expect(panel).toContainText("最新任务");
+  await expect(panel.locator("[data-job-id]")).toHaveCount(4);
+  await page.locator("#history-more").click();
+  await expect(panel.locator("[data-job-id]")).toHaveCount(5);
+  await page.locator("#history-attention").click();
+  await expect(panel.locator("[data-job-id]")).toHaveCount(2);
+  expect(reads).toEqual([]);
+  const unknown = panel.locator('[data-job-id="32"]');
+  await unknown.click();
+  const detail = page.locator("#history-detail");
+  await expect(detail).toContainText("记录 32");
+  await expect(detail).toContainText("核实");
+  await expect(detail).toContainText("<b>按原样显示</b>");
+  await expect(detail.locator("b")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(unknown).toBeFocused();
+  await panel.locator('[data-job-id="31"]').click();
+  await expect(detail).toContainText("DS-3");
+  await expect(detail).toContainText("定时");
+  await expect(detail).not.toContainText("记录 32");
+  expect(reads).toEqual(["32", "31"]);
+  expect(writes).toEqual([]);
+});
+
 test("a slow old candidate response cannot replace a newer filtered list", async ({ page }) => {
   let resolve!: () => void;
   const delayed = new Promise<void>(done => { resolve = done; });

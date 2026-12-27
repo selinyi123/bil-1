@@ -1725,6 +1725,64 @@ html {
   font-size: 14px;
 }
 
+.history-head, .history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.history-head .section-title { margin: 0; }
+.history-head .caption { font-size: 12px; }
+#history-attention[aria-pressed="true"] {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning);
+}
+#history-error, #history-advice { color: var(--warning); font-size: 14px; }
+#history-list { margin-top: 12px; font-size: 13px; }
+#history-list > p { padding-block: 16px; border-top: 1px solid var(--border-soft); }
+.history-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) minmax(100px, 1fr) auto 10px;
+  width: 100%;
+  align-items: center;
+  text-align: left;
+  padding: 10px 4px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-soft);
+  gap: 12px;
+  font: inherit;
+  color: var(--foreground-muted);
+  cursor: pointer;
+}
+.history-row:hover, .history-row:focus-visible { background: var(--accent-soft); }
+.history-label { font-size: 14px; font-weight: 600; color: var(--foreground); overflow-wrap: anywhere; }
+.history-origin, .history-time { font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.history-state {
+  padding: 3px 9px;
+  font-weight: 600;
+  font-size: 12px;
+  border-radius: var(--radius-pill);
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+.history-state[data-state="running"] { background: var(--accent-soft); color: var(--link); }
+.history-state[data-state="success"] { background: var(--success-soft); color: var(--success); }
+.history-state[data-state="cancelled"] { background: var(--surface-soft); color: var(--foreground-muted); }
+.history-state:is([data-state="error"], [data-state="unknown"]) { background: var(--danger-soft); color: var(--danger); }
+#history-more { display: flex; margin: 4px auto 0; }
+#history-detail .confirm-panel { width: min(94vw, 640px); max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; }
+#history-log { max-height: 42dvh; }
+@media (max-width: 900px) {
+  .history-row { grid-template-columns: minmax(0, 1fr) auto 8px; gap: 3px 8px; }
+  .history-time { grid-column: 2; grid-row: 2; }
+  .history-origin { grid-column: 1; grid-row: 2; }
+  .history-state { grid-column: 2; grid-row: 1; justify-self: end; }
+  .history-actions { flex: 1 0 auto; }
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
