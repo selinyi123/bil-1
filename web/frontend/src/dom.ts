@@ -179,8 +179,8 @@ export const ONBOARDING_STEPS = [
   },
   {
     id: "try",
-    title: "去活动页试一次",
-    desc: "进入活动列表，尝试参与单个活动或使用「三连参与」。",
+    title: "浏览活动",
+    desc: "核对奖品和开奖时间。点击参与会实际执行操作。",
     cta: "去活动页",
   },
 ];

@@ -34,6 +34,9 @@ function placeOperationalPanels(): void {
 
 export async function init() {
   initSystemPreferences();
+  document.addEventListener("error", event => {
+    if (event.target instanceof HTMLImageElement && event.target.classList.contains("avatar-photo")) event.target.remove();
+  }, true);
   setLogDockOpen(false);
   setAutoDockOpen(false);
 
@@ -102,9 +105,11 @@ document.getElementById("reset-participate-text")?.addEventListener("click", () 
 sidebarRefreshBtn?.addEventListener("click", async () => {
   setButtonLoading(sidebarRefreshBtn, true, { label: "刷新中…" });
   try {
+    const previousMid = state.account?.mid;
     const account = await loadAccount();
     const merged = (await loadAccountExtras()) || account;
     await loadSettings();
+    if (previousMid !== state.account?.mid) await Promise.allSettled([loadSummary(), loadActivities(), loadWatchUsers()]);
     await renderAccountPool().catch(() => {});
     if (merged?.network_error) {
       showToast("暂时无法核实账号", "warning", "请在网络恢复后刷新账号");

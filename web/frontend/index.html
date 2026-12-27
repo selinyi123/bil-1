@@ -329,10 +329,10 @@
 
             <article class="panel quick-actions">
               <h2 class="section-title">快捷操作</h2>
-              <p class="section-desc quick-actions-desc">从 UP 合集或监控用户动态增量更新活动链接，或直接进入活动列表参与抽奖。</p>
+              <p class="section-desc quick-actions-desc">更新活动链接会检查全部数据源，刷新状态只核对本机的开奖时间。</p>
               <div class="action-row quick-actions-row">
                 <button class="btn btn-primary btn-pill" data-action="refresh_watch">更新监控用户动态</button>
-                <button class="btn btn-secondary btn-pill" data-action="refresh_status">刷新任务状态</button>
+                <button class="btn btn-secondary btn-pill" data-action="refresh_status">刷新活动状态</button>
                 <button class="btn btn-secondary btn-pill" data-action="refresh_all">一键更新活动链接</button>
                 <button class="btn btn-ghost btn-pill" data-section-jump="activities">查看活动列表</button>
               </div>
@@ -583,17 +583,42 @@
           </div>
         </section>
 
-        <section class="view-section" id="section-activities" data-title="活动" data-subtitle="展示可参与、已参加或已结束的活动。">
+        <section class="view-section" id="section-activities" data-title="活动" data-subtitle="按奖品、类型与活动状态查找抽奖。">
           <div class="panel activities-panel">
-            <div class="panel-head panel-head-row">
-              <p class="section-desc">未参加且已过期的活动会自动从列表隐藏，本地历史记录仍会保留。</p>
-              <button class="btn btn-ghost btn-compact btn-pill" data-action="refresh_status">刷新任务状态</button>
+            <div class="filters activities-filters">
+              <div class="activity-search-row">
+                <input type="search" id="filter-q" class="input filter-search" placeholder="搜索奖品、活动名或动态 ID" aria-label="搜索活动" />
+                <button type="button" class="btn btn-ghost btn-compact btn-pill" id="reset-filters">重置筛选</button>
+                <button type="button" class="btn btn-secondary btn-compact btn-pill" data-action="refresh_status">刷新状态</button>
+              </div>
+              <div class="filter-groups">
+                <div class="filter-group" id="filter-type-group" role="group" aria-label="活动类型">
+                  <button type="button" class="filter-pill active" data-filter-type="">全部类型</button>
+                  <button type="button" class="filter-pill" data-filter-type="互动抽奖">互动<span class="filter-suffix">抽奖</span></button>
+                  <button type="button" class="filter-pill" data-filter-type="转发抽奖">转发<span class="filter-suffix">抽奖</span></button>
+                  <button type="button" class="filter-pill" data-filter-type="预约抽奖">预约<span class="filter-suffix">抽奖</span></button>
+                </div>
+                <div class="filter-group" id="filter-status-group" role="group" aria-label="参与状态">
+                  <button type="button" class="filter-pill active" data-filter-status="">全部<span class="filter-suffix">状态</span></button>
+                  <button type="button" class="filter-pill" data-filter-status="未参加">未参加</button>
+                  <button type="button" class="filter-pill" data-filter-status="已参加">已参加</button>
+                  <button type="button" class="filter-pill" data-filter-status="已结束">已结束</button>
+                  <button type="button" class="filter-pill" data-filter-draw="active">进行中</button>
+                </div>
+                <div class="filter-group" id="filter-sort-group" role="group" aria-label="热度排序">
+                  <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="desc">热度 ↓</button>
+                  <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="asc">热度 ↑</button>
+                  <button type="button" class="filter-pill active" data-filter-sort="" data-filter-order="">默认排序</button>
+                </div>
+                <div class="filter-group filter-group-emphasis" id="filter-draw-window-group" role="group" aria-label="开奖时间">
+                  <button type="button" class="filter-pill filter-pill-emphasis" data-filter-draw-window="soon">即将开奖</button>
+                </div>
+              </div>
             </div>
             <div class="triple-participate-bar" id="triple-participate-bar" data-tone="blocked">
               <div class="triple-participate-lead">
-                <p class="triple-participate-eyebrow">快捷操作</p>
                 <h3 class="triple-participate-title">三连参与</h3>
-                <p class="triple-participate-desc" id="triple-participate-desc">并行参与当前列表最前面的 3 个未参加活动（预约抽奖：关注 + 预约，互动/转发走对应步骤）</p>
+                <p class="triple-participate-desc" id="triple-participate-desc">正在读取可参与活动…</p>
               </div>
               <div class="triple-participate-targets" id="triple-participate-targets" aria-live="polite"></div>
               <button
@@ -605,31 +630,6 @@
               >
                 <span class="triple-participate-btn-label" id="triple-participate-btn-label">三连参与</span>
               </button>
-            </div>
-            <div class="filters activities-filters">
-              <input type="search" id="filter-q" class="input filter-search" placeholder="搜索奖品名称…" aria-label="搜索活动" />
-              <div class="filter-groups">
-              <div class="filter-group" id="filter-type-group" role="group" aria-label="活动类型">
-                <button type="button" class="filter-pill active" data-filter-type="">全部类型</button>
-                <button type="button" class="filter-pill" data-filter-type="互动抽奖">互动抽奖</button>
-                <button type="button" class="filter-pill" data-filter-type="转发抽奖">转发抽奖</button>
-                <button type="button" class="filter-pill" data-filter-type="预约抽奖">预约抽奖</button>
-              </div>
-              <div class="filter-group" id="filter-status-group" role="group" aria-label="参与状态">
-                <button type="button" class="filter-pill active" data-filter-status="">全部状态</button>
-                <button type="button" class="filter-pill" data-filter-status="未参加">未参加</button>
-                <button type="button" class="filter-pill" data-filter-status="已参加">已参加</button>
-                <button type="button" class="filter-pill" data-filter-status="已结束">已结束</button>
-              </div>
-              <div class="filter-group" id="filter-sort-group" role="group" aria-label="热度排序">
-                <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="desc">热度 ↓</button>
-                <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="asc">热度 ↑</button>
-                <button type="button" class="filter-pill active" data-filter-sort="" data-filter-order="">默认排序</button>
-              </div>
-              <div class="filter-group filter-group-emphasis" id="filter-draw-window-group" role="group" aria-label="开奖时间">
-                <button type="button" class="filter-pill filter-pill-emphasis" data-filter-draw-window="soon">即将开奖</button>
-              </div>
-              </div>
             </div>
             <p class="filter-summary" id="filter-result-summary" aria-live="polite" hidden></p>
             <p class="filter-hint" id="filter-draw-window-hint" hidden>仅筛选你已参加、且 3 天内即将开奖的活动</p>

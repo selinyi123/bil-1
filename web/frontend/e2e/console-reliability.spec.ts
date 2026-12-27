@@ -119,6 +119,33 @@ test("a temporary outage keeps verified identity but an explicit expiry clears i
   await page.locator("#sidebar-refresh-account").click();
   await expect(page.locator("#sidebar-login")).toBeVisible();
   await expect(profile).not.toContainText("E2E User");
+  await openActivities(page);
+  await expect(page.locator("#triple-participate-btn")).toBeDisabled();
+  await expect(page.locator("#triple-participate-targets")).not.toContainText("E2E 互动抽奖奖品");
+});
+
+test("refreshing settings also refreshes participation availability without reloading the tab", async ({ page }) => {
+  let tested = false;
+  await page.route("**/api/settings", async route => {
+    const response = await route.fetch();
+    const settings = await response.json();
+    settings.llm.test_passed = tested;
+    await route.fulfill({ response, json: settings });
+  });
+  await gotoOverview(page);
+  await expect(page.locator("#account-hero")).toContainText("LLM已配置");
+  await expect(page.locator("#account-hero")).toContainText("连接未测试");
+  await openActivities(page);
+  const triple = page.locator("#triple-participate-btn");
+  await expect(page.locator("#activities-body")).toContainText("E2E 互动抽奖奖品");
+  await expect(triple).toBeDisabled();
+  for (const ready of [true, false]) {
+    tested = ready;
+    await page.locator("#sidebar-refresh-account").click();
+    await expect(page.locator("#sidebar-refresh-account")).toBeEnabled();
+    await expect(triple).toBeEnabled({ enabled: ready });
+    await expect(page.locator("#account-hero")).toContainText(ready ? "连接已通过" : "连接未测试");
+  }
 });
 
 test("scheduled participation is explicit and rotation resets after stopping", async ({ page }) => {
@@ -270,6 +297,90 @@ test("recent jobs reveal only the selected result and explain issues without res
   await expect(detail).not.toContainText("记录 32");
   expect(reads).toEqual(["32", "31"]);
   expect(writes).toEqual([]);
+});
+
+test("overview drill-down replaces stale filters and never participates", async ({ page }) => {
+  const posts: string[] = [];
+  page.on("request", r => { if (r.method() === "POST" && r.url().endsWith("/api/jobs")) posts.push(r.url()); });
+  await gotoOverview(page);
+  await openActivities(page);
+  await page.locator("#filter-q").fill("旧条件");
+  await page.locator('[data-filter-type="互动抽奖"]').click();
+  await page.locator('[data-section="overview"]').click();
+  await page.locator('button[data-stat-key="pending"]').click();
+  await expect(page.locator("#section-activities")).toBeVisible();
+  await expect(page.locator("#filter-q")).toHaveValue("");
+  await expect(page.locator('[data-filter-status="未参加"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#activities-body tr")).toHaveCount(2);
+  await expect(page.locator("#activities-body")).toContainText("E2E 互动抽奖奖品");
+  await page.locator("#reset-filters").click();
+  await expect(page.locator("#activities-body tr")).toHaveCount(3);
+  await page.locator('[data-section="overview"]').click();
+  await page.locator('button[data-stat-key="active"]').click();
+  await expect(page.locator("#filter-result-summary")).toContainText("进行中");
+  await expect(page.locator("#activities-body tr")).toHaveCount(2);
+  await page.locator('[data-filter-status="已结束"]').click();
+  await expect(page.locator("#filter-result-summary")).not.toContainText("进行中");
+  await expect(page.locator("#activities-body tr")).toHaveCount(1);
+  expect(posts).toEqual([]);
+});
+
+test("mobile first screen has a usable activity and a failed search can recover in place", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoOverview(page);
+  const total = page.locator('[data-stat-key="total"]');
+  await expect(total).toBeInViewport({ ratio: 1 });
+  await total.click();
+  const card = page.locator(".activity-card").first();
+  await expect(card).toBeInViewport({ ratio: 1 });
+  await page.route("**/api/activities?**", r => r.fulfill({ status: 503, json: {} }), { times: 1 });
+  await page.locator("#filter-q").fill("转发");
+  const retry = page.locator("#activities-cards").getByRole("button", { name: "重试" });
+  await expect(retry).toBeVisible();
+  await expect(page.locator("#triple-participate-btn")).toBeDisabled();
+  await retry.click();
+  await expect(card).toContainText("转发抽奖");
+  await expect(page.locator("#filter-q")).toHaveValue("转发");
+  await page.setViewportSize({ width: 320, height: 667 });
+  await expect(page.locator("#reset-filters")).toBeInViewport();
+  for (const selector of [".activities-panel", ".topbar", ".activity-card", ".filters"]) {
+    expect(await page.locator(selector).first().evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1);
+  }
+});
+
+test("tablet activities and narrow source controls stay within their cards", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await gotoOverview(page);
+  await expect(page.locator("#recent-jobs .history-head")).toBeVisible();
+  const overflow = () => page.evaluate(() =>
+    Array.from(document.querySelectorAll(".view-section.active :is(.panel,.source-row,.table-wrap,.managed-source-card,.watch-layout)"))
+      .filter(n => n.clientWidth && n.scrollWidth > n.clientWidth + 1)
+      .map(n => n.className + " +" + (n.scrollWidth - n.clientWidth)));
+  expect.soft(await overflow()).toEqual([]);
+  await openActivities(page);
+  await expect(page.locator('[data-action="participate"]:visible').first()).toBeVisible();
+  expect.soft(await overflow()).toEqual([]);
+  await page.locator('[data-section="sources"]').click();
+  await expect(page.locator(".source-refresh-btn").first()).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 667 });
+  await expect.poll(overflow).toEqual([]);
+  const update = page.locator(".source-refresh-btn").first();
+  expect(await update.evaluate(el => el.getBoundingClientRect().right)).toBeLessThan(320);
+});
+
+test("local activities do not wait for a slow account check", async ({ page }) => {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/account", async route => { await hold; await route.continue(); });
+  try {
+    await gotoOverview(page);
+    await openActivities(page);
+    await expect(page.locator("#activities-body")).toContainText("E2E 互动抽奖奖品");
+    await expect(page.locator("#triple-participate-btn")).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(page.locator("#triple-participate-btn")).toBeEnabled();
 });
 
 test("a slow old candidate response cannot replace a newer filtered list", async ({ page }) => {

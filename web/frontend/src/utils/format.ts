@@ -180,10 +180,11 @@ export function formatFilterSummary(payload: { total?: number | string; page?: n
   const page = Number(payload.page) || 1;
   const pages = Math.max(1, Number(payload.pages) || 1);
   const filters = [];
-  const { q, type, status, drawWindow, sort, order } = state.filters;
+  const { q, type, status, draw, drawWindow, sort, order } = state.filters;
   if (q) filters.push(`关键词「${escapeHtml(q)}」`);
   if (type) filters.push(escapeHtml(type));
   if (status) filters.push(escapeHtml(status));
+  if (draw === "active") filters.push("进行中");
   if (drawWindow === "soon") filters.push("即将开奖");
   if (sort === "heat") filters.push(order === "asc" ? "热度升序" : "热度降序");
   const filterText = filters.length ? `（${filters.join(" · ")}）` : "";

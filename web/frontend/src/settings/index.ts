@@ -73,6 +73,7 @@ export async function loadSettings() {
   state.settings = settings;
   if (!document.querySelector("#save-participate-text.is-dirty")) renderParticipateSettings(settings);
   if (!document.querySelector("#save-llm-settings.is-dirty")) renderLlmSettingsForm(settings);
+  if (state.account) renderAccountViews(state.account);
   return settings;
 }
 

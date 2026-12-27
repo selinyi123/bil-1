@@ -1250,7 +1250,8 @@ export async function handleJobCompletion(job: JobStatus) {
   const finishedDynamicIds = collectFinishedDynamicIds(job);
   if (job.action === "login" && job.state === "success") invalidateAccount();
   try {
-    await Promise.all([loadSummary(), syncProjectState(), loadActivities()]);
+    await Promise.all([loadSummary(), syncProjectState()]);
+    await loadActivities();
     if (job.action === "refresh_watch") {
       await loadWatchUsers();
       if (job.state === "success") pulseWatchSyncCard();
@@ -1262,7 +1263,7 @@ export async function handleJobCompletion(job: JobStatus) {
     showToast(String((error as { message?: string }).message || error), "error");
   }
   if (job.action === "participate_triple") {
-    renderTripleParticipateBar(state.tripleTargets);
+    renderTripleParticipateBar();
   }
   if (job.action === "login" && job.state === "success" && state.currentJob?.id === job.id) hideQrcodeModal();
   try {
@@ -1314,7 +1315,7 @@ export function bindActionButtons() {
       if (action === "refresh_source") {
         setSourceRowUpdating(params.source_id, false);
       }
-      if (action === "participate_triple") renderTripleParticipateBar(state.tripleTargets);
+      if (action === "participate_triple") renderTripleParticipateBar();
       if (state.currentJob?.state === "running") setButtonsDisabled(true);
     });
   });

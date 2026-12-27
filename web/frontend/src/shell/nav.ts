@@ -3,6 +3,7 @@
 
 import { qrcodeModal } from "../dom";
 import { setAutoDockOpen } from "../auto/index";
+import { showLocalActivities } from "../activities/index";
 import { hideQrcodeModal, setLogDockOpen } from "../jobs/index";
 import { loadProxySettings } from "../settings/page";
 import { loadDataSourceSettings } from "../sources/settings";
@@ -12,6 +13,7 @@ import { loadWatchUsers } from "../watch/index";
 let sectionSwitchTimer: number | null = null;
 
 function refreshSectionData(sectionId: string): void {
+  if (sectionId === "activities") showLocalActivities();
   if (sectionId === "sources") {
     loadWatchUsers().catch(() => {});
     void loadDataSourceSettings();
@@ -52,6 +54,7 @@ export function activateSection(sectionId: string) {
       if (sectionId === "activities") playActivitiesEnter();
     }
   });
+  window.scrollTo({ top: 0, behavior: "instant" });
   refreshSectionData(sectionId);
 }
 

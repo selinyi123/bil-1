@@ -1,7 +1,8 @@
 /* eslint-disable */
 /** Migrated from web/static/app.js — logic preserved. */
 
-import { state } from "../state";
+import { initialFilters, state } from "../state";
+import { switchSection } from "../shell/nav";
 import { fetchJSON } from "../api/client";
 import { isSetupComplete } from "../account/index";
 import { activitiesBody, activitiesCards, filterDrawWindowHint, filterResultSummary, pagination, statsGrid } from "../dom";
@@ -71,15 +72,13 @@ export function renderStats(summary: SummaryPayload) {
     { key: "new", label: "上次新入库", value: summary.new_count ?? 0 },
   ];
   const previous: Record<string, number> = state.statValues || {};
-  statsGrid.innerHTML = cards
-    .map(
-      (card, index) => `
-      <article class="stat-card is-entering" style="--card-delay:${index * 55}ms" data-stat-key="${card.key}">
-        <p class="stat-label">${card.label}</p>
-        <p class="stat-value">${previous[card.key] ?? card.value}</p>
-      </article>`
-    )
-    .join("");
+  statsGrid.innerHTML = cards.map((card, index) => {
+    const tag = card.key === "new" ? "article" : "button";
+    return `<${tag} class="stat-card is-entering" style="--card-delay:${index * 55}ms" data-stat-key="${card.key}">
+      <span class="stat-label">${card.label}</span>
+      <span class="stat-value">${escapeHtml(previous[card.key] ?? card.value)}</span>
+    </${tag}>`;
+  }).join("");
   cards.forEach((card) => {
     const valueEl = statsGrid!.querySelector<HTMLElement>(`[data-stat-key="${card.key}"] .stat-value`);
     animateStatValue(valueEl, previous[card.key] ?? card.value, card.value);
@@ -157,6 +156,11 @@ export function renderActivityCard(item: ActivityItem, index = 0) {
 // 竞态防护：翻页/筛选快速切换时，只接受最新一次请求的响应
 let activitiesLoadSeq = 0;
 
+export function showLocalActivities() {
+  // 冷启动的账号网络检查可能较慢，先展示本机库，身份确认后由启动流程重取候选。
+  if (!activitiesLoadSeq) void loadActivities();
+}
+
 function renderActivitiesLoading() {
   const html = `<tr class="empty-row"><td colspan="7"><div class="activity-empty activity-loading">正在加载活动…</div></td></tr>`;
   activitiesBody!.innerHTML = html;
@@ -167,15 +171,15 @@ function renderActivitiesLoading() {
 
 function renderActivitiesError(message: unknown) {
   const text = escapeHtml(String(message || "未知错误"));
-  const html = `<tr class="empty-row"><td colspan="7"><div class="activity-empty activity-error"><span>活动加载失败：${text}</span><button type="button" class="btn btn-secondary btn-compact btn-pill" id="activities-retry">重试</button></div></td></tr>`;
-  activitiesBody!.innerHTML = html;
-  if (activitiesCards) {
-    activitiesCards.innerHTML = `<div class="activity-empty activity-error">活动加载失败：${text}</div>`;
-  }
-  document.getElementById("activities-retry")?.addEventListener("click", () => {
-    state.page = 1;
-    loadActivities();
-  });
+  const block = `<div class="activity-empty activity-error" role="alert">
+    <span>活动加载失败，${text}</span>
+    <button type="button" class="btn btn-secondary btn-compact btn-pill" data-activities-retry>重试</button>
+  </div>`;
+  activitiesBody!.innerHTML = `<tr class="empty-row"><td colspan="7">${block}</td></tr>`;
+  if (activitiesCards) activitiesCards.innerHTML = block;
+  if (filterResultSummary) filterResultSummary.hidden = true;
+  pagination?.replaceChildren();
+  document.querySelectorAll("[data-activities-retry]").forEach(button => button.addEventListener("click", loadActivities));
 }
 
 export function renderActivities(payload: ActivitiesPayload) {
@@ -240,20 +244,14 @@ export function setFilterPillGroup(selector: string, activeButton: Element) {
   flashFilterPill(activeButton as HTMLElement);
 }
 
-export function setStatusFilter(value: string) {
-  state.filters.status = value || "";
-  const buttons = document.querySelectorAll("[data-filter-status]");
-  let matched = false;
-  buttons.forEach((button) => {
-    const isActive = (button.getAttribute("data-filter-status") || "") === state.filters.status;
-    button.classList.toggle("active", isActive);
-    button.setAttribute("aria-pressed", isActive ? "true" : "false");
-    if (isActive) matched = true;
+export function setStatusFilter(value: string, draw = "") {
+  state.filters.status = value;
+  state.filters.draw = draw;
+  document.querySelectorAll<HTMLElement>("[data-filter-status], [data-filter-draw]").forEach(button => {
+    const active = draw ? button.dataset.filterDraw === draw : button.dataset.filterStatus === value;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
   });
-  if (!matched && buttons[0]) {
-    buttons[0].classList.add("active");
-    buttons[0].setAttribute("aria-pressed", "true");
-  }
 }
 
 export function setDrawWindowFilter(value: string) {
@@ -286,7 +284,9 @@ export function buildActivityFilterQueryParams() {
   return params;
 }
 
-export function renderTripleParticipateBar(data: TripleTargetsData | null | undefined) {
+export function renderTripleParticipateBar(
+  data: TripleTargetsData | null = state.tripleFilterKey === getActiveFilterKey() ? state.tripleTargets : null
+) {
   const bar = document.getElementById("triple-participate-bar");
   const descEl = document.getElementById("triple-participate-desc");
   const targetsEl = document.getElementById("triple-participate-targets");
@@ -298,7 +298,7 @@ export function renderTripleParticipateBar(data: TripleTargetsData | null | unde
 
   const items = (data?.items || []) as TripleTargetItem[];
   const count = items.length;
-  const jobRunning = document.body.classList.contains("job-running");
+  const jobRunning = state.currentJob?.state === "running";
   const setupOk = isSetupComplete();
 
   let tone = "blocked";
@@ -345,10 +345,7 @@ export function renderTripleParticipateBar(data: TripleTargetsData | null | unde
           ? "（按热度升序）"
           : "（按热度降序）"
         : "";
-    descEl.textContent =
-      count === 1
-        ? `将并行参与当前列表最前面的 1 个未参加活动${sortHint}`
-        : `将并行参与当前列表最前面的 ${Math.min(count, 3)} 个未参加活动${sortHint}`;
+    descEl.textContent = `点击后将实际参与以下 ${count} 个活动${sortHint}`;
   }
   targetsEl.innerHTML = items
     .map(
@@ -449,7 +446,29 @@ export async function loadActivities() {
 }
 
 
+function resetFilters(stat = "total") {
+  const statuses: Record<string, string> = { pending: "未参加", joined: "已参加", ended: "已结束" };
+  state.filters = { ...initialFilters };
+  state.page = 1;
+  (document.getElementById("filter-q") as HTMLInputElement).value = "";
+  setStatusFilter(statuses[stat] || "", stat === "active" ? "active" : "");
+  setDrawWindowFilter("");
+  setFilterPillGroup("[data-filter-type]", document.querySelector('[data-filter-type=""]')!);
+  setFilterPillGroup("[data-filter-sort]", document.querySelector('[data-filter-sort=""]')!);
+  void loadActivities();
+}
+
 export function bindFilterPills() {
+  statsGrid?.addEventListener("click", event => {
+    const stat = (event.target as Element).closest<HTMLElement>("button[data-stat-key]")?.dataset.statKey;
+    if (!stat) return;
+    resetFilters(stat);
+    switchSection("activities");
+  });
+  document.getElementById("reset-filters")?.addEventListener("click", () => resetFilters());
+  document.querySelectorAll(".filter-pill").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.classList.contains("active")));
+  });
   document.querySelectorAll("[data-filter-type]").forEach((button) => {
     button.addEventListener("click", () => {
       setFilterPillGroup("[data-filter-type]", button);
@@ -458,13 +477,11 @@ export function bindFilterPills() {
       loadActivities();
     });
   });
-  document.querySelectorAll("[data-filter-status]").forEach((button) => {
+  document.querySelectorAll<HTMLElement>("[data-filter-status], [data-filter-draw]").forEach(button => {
     button.addEventListener("click", () => {
-      if (state.filters.drawWindow) {
-        setDrawWindowFilter("");
-      }
-      setFilterPillGroup("[data-filter-status]", button);
-      state.filters.status = button.getAttribute("data-filter-status") || "";
+      setDrawWindowFilter("");
+      setStatusFilter(button.dataset.filterStatus || "", button.dataset.filterDraw);
+      flashFilterPill(button);
       state.page = 1;
       loadActivities();
     });

@@ -2,6 +2,7 @@
 /** Migrated from web/static/app.js — logic preserved. */
 
 import { state } from "../state";
+import { renderTripleParticipateBar } from "../activities/index";
 import { fetchJSON } from "../api/client";
 import { LLM_REQUIRED_ACTIONS, LOGIN_REQUIRED_ACTIONS, ONBOARDING_STEPS, ONBOARDING_STORAGE_KEY, accountHero, onboardingFootNote, onboardingPanel, onboardingPrimaryBtn, onboardingProgressFill, onboardingProgressLabel, onboardingSkipBtn, onboardingStepsEl, sidebarAccountCard, sidebarLoginBtn, sidebarLogoutBtn } from "../dom";
 import { loadSettings } from "../settings/index";
@@ -107,10 +108,12 @@ export function getAccountHeroTone(account: AccountData | null | undefined): "of
 
 export function renderAccountAvatar(account: AccountData | null | undefined, { large = false }: { large?: boolean } = {}) {
   const sizeClass = large ? " account-avatar-lg" : "";
-  if (account?.face) {
-    return `<img class="account-avatar${sizeClass}" src="${escapeHtml(safeUrl(account.face))}" alt="头像" referrerpolicy="no-referrer" crossorigin="anonymous" />`;
-  }
-  return `<div class="account-avatar account-avatar-fallback${sizeClass}"></div>`;
+  const face = safeUrl(account?.face);
+  const initial = Array.from(account?.uname?.trim() || "B")[0];
+  return `<div class="account-avatar account-avatar-fallback${sizeClass}" aria-hidden="true">
+    ${escapeHtml(initial)}
+    ${face ? `<img class="avatar-photo" src="${escapeHtml(face)}" alt="" referrerpolicy="no-referrer" crossorigin="anonymous" />` : ""}
+  </div>`;
 }
 
 export function renderAccountAvatarWrap(account: AccountData | null | undefined, { large = false }: { large?: boolean } = {}) {
@@ -224,6 +227,8 @@ export function renderOnboardingPanel() {
 
   onboardingPanel.hidden = false;
   onboardingPanel.classList.toggle("is-complete", allCoreDone);
+  onboardingPanel.querySelector(".section-title")!.textContent = allCoreDone ? "登录和 LLM 设置已完成" : "开始使用 Binggo";
+  if (onboardingSkipBtn) onboardingSkipBtn.textContent = allCoreDone ? "关闭引导" : "跳过引导";
   onboardingPanel.classList.toggle("is-celebrating", Boolean(state.onboardingCelebrating));
 
   if (onboardingProgressFill) {
@@ -262,11 +267,11 @@ export function renderOnboardingPanel() {
 
   if (onboardingFootNote) {
     if (state.onboardingCelebrating) {
-      onboardingFootNote.textContent = "准备就绪！去活动页参与你的第一场抽奖吧。";
+      onboardingFootNote.textContent = "正在打开活动列表…";
     } else if (allCoreDone) {
-      onboardingFootNote.textContent = "登录与 LLM 已就绪，最后一步：去活动页试一次参与。";
+      onboardingFootNote.textContent = "可以先浏览奖品和开奖时间，浏览不会提交参与。";
     } else {
-      onboardingFootNote.textContent = "按顺序完成每一步；可随时点击右侧按钮执行当前步骤。";
+      onboardingFootNote.textContent = "引导可以关闭，稍后仍可从侧边栏登录或进入设置。";
     }
   }
 
@@ -274,7 +279,7 @@ export function renderOnboardingPanel() {
     const currentStep = ONBOARDING_STEPS[currentIndex];
     onboardingPrimaryBtn.hidden = false;
     if (allCoreDone) {
-      onboardingPrimaryBtn.textContent = "完成引导";
+      onboardingPrimaryBtn.textContent = "浏览活动";
     } else {
       onboardingPrimaryBtn.textContent = currentStep?.cta || "下一步";
     }
@@ -362,6 +367,7 @@ export function bindAtAlertActions(account: AccountData) {
 
 export function renderAccountViews(account: Record<string, unknown>) {
   renderAccountViewsInner(account as AccountData);
+  if (state.tripleFilterKey) renderTripleParticipateBar();
 }
 
 function renderAccountViewsInner(account: AccountData) {
@@ -423,16 +429,18 @@ function renderAccountViewsInner(account: AccountData) {
   const heroHtml = `
     ${renderAccountAvatarWrap(account, { large: true })}
     <div class="account-hero-body">
-      <p class="eyebrow">当前账号</p>
-      <h2 class="account-hero-name">${escapeHtml(account.uname || "B站用户")}</h2>
+      <div class="account-identity">
+        <h2 class="account-hero-name">${escapeHtml(account.uname || "B站用户")}</h2>
+        <p class="caption">当前账号${account.mid ? ` · UID ${escapeHtml(account.mid)}` : ""}</p>
+      </div>
       ${renderAtAlertBanner(account)}
       <div class="account-hero-stats">
         <div class="account-stat">
-          <span class="account-stat-value">${account.following ?? "—"}</span>
+          <span class="account-stat-value">${escapeHtml(account.following ?? "—")}</span>
           <span class="account-stat-label">关注</span>
         </div>
         <div class="account-stat">
-          <span class="account-stat-value">${account.dynamic_count ?? "—"}</span>
+          <span class="account-stat-value">${escapeHtml(account.dynamic_count ?? "—")}</span>
           <span class="account-stat-label">动态</span>
         </div>
         <div class="account-stat">
@@ -558,6 +566,5 @@ export async function syncProjectState() {
   } catch (error) {
     showToast(sanitizeUserText((error as { message?: unknown })?.message || error) || "设置加载失败", "error");
   }
-  if (state.account) renderAccountViews(state.account);
   return account;
 }
