@@ -77,13 +77,20 @@ def _config_path() -> Path:
     return config_dir() / "notify.json"
 
 
+def validate_notify_channels(config: dict) -> None:
+    if type(config.get("enabled", True)) is not bool:
+        raise ValueError("通知开关应为布尔值")
+    channels = config.get("channels", {})
+    if not isinstance(channels, dict) or any(not isinstance(c, dict) for c in channels.values()):
+        raise ValueError("通知渠道及各渠道设置应为 JSON 对象")
+
+
 def load_notify_config(account_uid: int | None = None) -> dict:
     if account_uid is not None:
         config = read_config_file("notify.json", account_uid)
         if config is None:
             config = read_config_file("notify.json") or {}
-        if type(config.get("enabled", True)) is not bool or not isinstance(config.get("channels", {}), dict):
-            raise ValueError("通知配置中的开关或渠道无效")
+        validate_notify_channels(config)
         return config
     return load_json_cached(_config_path())
 

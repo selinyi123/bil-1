@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from src.app_paths import config_dir
+from src.secrets_inventory import is_redact_secret_key
 
 ALLOWED_NAMES = frozenset({"participate_enhance.json", "notify.json"})
 
@@ -71,6 +72,12 @@ SENSITIVE_FIELDS = frozenset(
 _SECRET_PLACEHOLDER = "****"
 
 
+def _is_config_secret(key: str) -> bool:
+    # 通知服务的 URL 也可能在路径、查询参数或用户名中携带凭据。
+    key = key.strip().lower()
+    return key == "url" or key in SENSITIVE_FIELDS or is_redact_secret_key(key)
+
+
 def config_json_path(name: str, account_uid: int | None = None) -> Path:
     if name not in ALLOWED_NAMES:
         raise ValueError(f"不允许的配置文件: {name}")
@@ -128,7 +135,7 @@ def _sanitize_value(value: Any) -> Any:
         return {
             key: (
                 _SECRET_PLACEHOLDER
-                if key in SENSITIVE_FIELDS and item not in ("", None)
+                if _is_config_secret(key) and item not in ("", None)
                 else _sanitize_value(item)
             )
             for key, item in value.items()
@@ -153,9 +160,9 @@ def _restore_value(saved: Any, incoming: Any) -> Any:
         return {
             key: (
                 saved.get(key)
-                if key in SENSITIVE_FIELDS
+                if _is_config_secret(key)
                 and value == _SECRET_PLACEHOLDER
-                and isinstance(saved.get(key), str)
+                and saved.get(key) not in ("", None)
                 else _restore_value(saved.get(key), value)
             )
             for key, value in incoming.items()

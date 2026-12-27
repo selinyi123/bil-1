@@ -575,6 +575,14 @@ def api_get_llm_settings() -> dict[str, Any]:
     }
 
 
+def _validate_notify_settings(config: dict[str, Any]) -> None:
+    from src.draw_check import notify_keywords
+    from src.notify import validate_notify_channels
+
+    notify_keywords(config)
+    validate_notify_channels(config)
+
+
 def _read_settings(name: str, account_uid: str | None) -> tuple[int | None, dict[str, Any], dict[str, Any]]:
     from src.config_files import config_json_path, read_config_file
 
@@ -582,6 +590,8 @@ def _read_settings(name: str, account_uid: str | None) -> tuple[int | None, dict
     target = None if account_uid is None else require_matching_uid({}, uid, account_uid)
     try:
         current = read_config_file(name, target)
+        if name == "notify.json" and current is not None:
+            _validate_notify_settings(current)
         has_override = (current is not None if target is not None else
                         bool(uid and config_json_path(name, uid).exists()))
     except (ValueError, OSError) as exc:
@@ -661,15 +671,10 @@ def api_get_notify_settings(account_uid: str | None = None) -> dict[str, Any]:
 @app.put("/api/settings/notify", tags=["settings"])
 def api_update_notify_settings(request: dict[str, Any], account_uid: str | None = None) -> dict[str, Any]:
     from src.config_files import restore_config_secrets
-    from src.draw_check import notify_keywords
 
     uid, saved, _ = _read_settings("notify.json", account_uid)
     try:
-        notify_keywords(request)
-        if "channels" in request and not isinstance(request["channels"], dict):
-            raise ValueError("通知渠道应为 JSON 对象")
-        if "enabled" in request and type(request["enabled"]) is not bool:
-            raise ValueError("通知开关应为布尔值")
+        _validate_notify_settings(request)
     except ValueError as exc:
         raise AppError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
     # 占位符只能从同一范围的旧值恢复，首次独立保存不能复制共享凭据。
@@ -681,6 +686,7 @@ def api_update_notify_settings(request: dict[str, Any], account_uid: str | None 
 @app.delete("/api/settings/notify", tags=["settings"])
 def api_clear_notify_override(account_uid: str) -> dict[str, Any]:
     return _remove_account_settings("notify.json", account_uid)
+
 
 @app.post("/api/settings/llm/test", tags=["stable"])
 def api_test_llm_settings(request: LlmSettingsRequest) -> dict[str, Any]:

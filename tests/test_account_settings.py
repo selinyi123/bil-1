@@ -77,6 +77,33 @@ def test_notify_placeholders_stay_in_scope_and_account_removal_clears_private_fi
     assert client.get(api).json()["config"]["channels"] == channel("****")["channels"]
 
 
+def test_settings_roundtrip_masks_channel_urls_and_nonstandard_key_spelling(pool):
+    url = f"/api/settings/notify?account_uid={B}"
+    channels = {
+        "gotify": {"url": "https://example.invalid/path/fixture"},
+        "other": {"API-Key": "fixture", "BOT_TOKEN": "fixture", "alias": "visible"},
+    }
+    saved = client.put(url, json={"channels": channels})
+    for response in (saved, client.get(url)):
+        assert response.status_code == 200
+        assert "fixture" not in response.text
+        assert response.json()["config"]["channels"]["other"]["alias"] == "visible"
+    assert client.put(url, json=saved.json()["config"]).status_code == 200
+    assert json.loads((pool / f"{B}.notify.json").read_text(encoding="utf-8"))["channels"] == channels
+
+
+@pytest.mark.parametrize("bad", [{"enabled": "false"}, {"channels": {"gotify": []}}, {"keywords": "bad"}])
+def test_form_cannot_overwrite_malformed_notification_settings(pool, bad):
+    url = f"/api/settings/notify?account_uid={B}"
+    assert client.put(url, json=bad).status_code == 400
+    path = pool / f"{B}.notify.json"
+    original = json.dumps(bad).encode()
+    path.write_bytes(original)
+    assert client.get(url).status_code >= 400
+    assert client.put(url, json={"keywords": []}).status_code >= 400
+    assert path.read_bytes() == original
+
+
 def test_bad_settings_cannot_be_mistaken_for_an_empty_file(pool):
     for path, suffix in [(pool / f"{B}.notify.json", f"?account_uid={B}"),
                          (app_paths.config_dir() / "notify.json", "")]:
