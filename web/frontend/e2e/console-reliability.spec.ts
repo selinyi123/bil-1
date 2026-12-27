@@ -504,6 +504,75 @@ test("a confirmation for one account cannot clear follows for a different accoun
   expect(submissions).toBe(0);
 });
 
+test("participation text drafts stay in their account and mode until saved", async ({ page }) => {
+  let uid = "101";
+  const writes: any[] = [];
+  await page.route("**/api/account", r => r.fulfill({ json: { logged_in: true, mid: uid } }));
+  await page.route("**/api/accounts", r => r.fulfill({ json: {
+    accounts: ["101", "202"].map(id => ({ uid: id, active: id === uid })),
+  } }));
+  await page.route("**/api/accounts/switch", r => {
+    uid = r.request().postDataJSON().uid;
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.route(/\/api\/settings(?:\?.*)?$/, r => r.fulfill({ json: {
+    account_uid: uid, participate_text_mode: "custom", participate_text: "已存 " + uid,
+    participate_fallback_text: "兜底 " + uid, llm: { configured: true, test_passed: true },
+  } }));
+  await page.route("**/api/settings/participate-text", r => {
+    const data = r.request().postDataJSON();
+    writes.push(data);
+    return r.fulfill({ json: data });
+  });
+  await gotoOverview(page);
+  const input = page.locator("#participate-text-input");
+  const save = page.locator("#save-participate-text");
+  await page.locator('[data-section="settings"]').click();
+  await expect(input).toHaveValue("已存 101");
+  await input.fill("仅给甲的草稿");
+  for (const id of ["202", "101"]) {
+    await page.locator('[data-section="overview"]').click();
+    await page.locator(`[data-pool-switch="${id}"]`).click();
+    await expect(page.locator(".account-pool-item.is-active")).toContainText(id);
+    await page.locator('[data-section="settings"]').click();
+    await expect(input).toHaveValue(id === "202" ? "已存 202" : "仅给甲的草稿");
+  }
+  expect(writes).toEqual([]);
+  await page.locator('[data-participate-mode="random_comment"]').click();
+  await expect(input).toHaveValue("兜底 101");
+  await page.locator('[data-participate-mode="custom"]').click();
+  await expect(input).toHaveValue("仅给甲的草稿");
+  await save.click();
+  await expect(save).not.toHaveClass(/is-dirty/);
+  expect(writes).toEqual([
+    { expected_uid: "101", participate_text_mode: "random_comment" },
+    { expected_uid: "101", participate_text_mode: "custom" },
+    { expected_uid: "101", participate_text: "仅给甲的草稿" },
+  ]);
+  await input.fill("临时草稿");
+  await page.locator("#reset-participate-text").click();
+  await expect(input).toHaveValue("好运连连！");
+  await expect(save).not.toHaveClass(/is-dirty/);
+  expect(writes.at(-1)).toEqual({ expected_uid: "101", participate_text: "好运连连！" });
+
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/settings/participate-text", async route => {
+    await hold;
+    await route.fulfill({ json: route.request().postDataJSON() });
+  });
+  await input.fill("已经发出");
+  await save.click();
+  try {
+    await input.fill("保存期间补充的草稿");
+  } finally {
+    release();
+  }
+  await expect(save).toBeEnabled();
+  await expect(input).toHaveValue("保存期间补充的草稿");
+  await expect(save).toHaveClass(/is-dirty/);
+});
+
 test("a 16 digit watch ID survives form, refresh, confirmation and DELETE", async ({ page }) => {
   const mid = "9007199254740993";
   const users = [{ mid: "9007199254740992", name: "保留" }];

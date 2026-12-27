@@ -4,6 +4,7 @@ import { loadActivities, loadSummary } from "../activities/index";
 import { invalidateAccount, loadAccount } from "../account/index";
 import { accountHero } from "../dom";
 import { state } from "../state";
+import { forgetTextDrafts, loadSettings } from "../settings/index";
 import { startJob } from "../jobs/index";
 import { openAppConfirm as rawOpenAppConfirm } from "../shell/confirm";
 import { showToast } from "../shell/toast";
@@ -65,7 +66,7 @@ async function refreshAccountScopedViews(): Promise<void> {
   invalidateAccount();
   await loadAccount();
   // summary / activities / triple_targets 都带当前 uid 语义，切号后必须一起换上下文。
-  await Promise.all([loadSummary(), loadActivities()]);
+  await Promise.all([loadSummary(), loadActivities(), loadSettings()]);
   await Promise.allSettled([loadWatchUsers()]);
   await renderAccountPool();
 }
@@ -157,6 +158,7 @@ export async function renderAccountPool(): Promise<void> {
         if (!confirmed) return;
         try {
           await fetchJSON(`/api/accounts/${uid}`, { method: "DELETE" });
+          forgetTextDrafts(uid);
           try {
             await refreshAccountScopedViews();
             showToast("账号已删除", "success");

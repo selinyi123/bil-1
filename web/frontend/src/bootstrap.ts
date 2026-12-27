@@ -10,7 +10,7 @@ import { sidebarLogoutBtn, sidebarRefreshBtn } from "./dom";
 import { bindActionButtons, setLogDockOpen, startPolling } from "./jobs/index";
 import { bindHistory } from "./jobs/history";
 import { handleSseMessage, startRealtime } from "./realtime/sse";
-import { bindLlmApiKeyToggle, bindParticipateSettings, bindSettingsDirtyTracking, loadSettings, refreshLlmSettings, resetParticipateText, saveLlmSettings, saveParticipateText, testLlmSettings } from "./settings/index";
+import { bindLlmApiKeyToggle, bindParticipateSettings, bindSettingsDirtyTracking, loadSettings, refreshLlmSettings, saveLlmSettings, saveParticipateText, testLlmSettings } from "./settings/index";
 import { mountSettingsArchitecture } from "./settings/page";
 import { mountDataSourceSettings } from "./sources/settings";
 import { bindNavigation } from "./shell/nav";
@@ -99,7 +99,7 @@ document.getElementById("save-participate-text")?.addEventListener("click", () =
 });
 
 document.getElementById("reset-participate-text")?.addEventListener("click", () => {
-  resetParticipateText().catch(() => {});
+  saveParticipateText(true).catch(() => {});
 });
 
 sidebarRefreshBtn?.addEventListener("click", async () => {

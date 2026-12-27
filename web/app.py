@@ -31,16 +31,13 @@ from src.llm_settings import (
 from src.sources.common import is_valid_dynamic_id, load_previous_output
 from src.state_store import get_watch_last_synced_at
 from src.writer_lock import writer_lock, WriterLockBusy
+from src.db.uids import GLOBAL_SETTINGS_UID
 from src.user_settings import (
     DEFAULT_PARTICIPATE_FALLBACK_TEXT,
     DEFAULT_PARTICIPATE_TEXT,
     DEFAULT_PARTICIPATE_TEXT_MODE,
-    get_participate_fallback_text,
-    get_participate_text,
-    get_participate_text_mode,
-    set_participate_fallback_text,
-    set_participate_text,
-    set_participate_text_mode,
+    get_participate_settings_for_uid,
+    update_participate_settings_for_uid,
 )
 from src.watch_sync import MAX_WINDOW_SECONDS, OUTPUT_PATH as WATCH_OUTPUT_PATH, compute_sync_window
 from src.watch_users import add_watch_user, get_watch_users_payload, remove_watch_user
@@ -205,6 +202,17 @@ app.openapi = custom_openapi  # type: ignore[method-assign]
 def _browser_id(value: int | None) -> int | str | None:
     """兼容已有数字字段，JS 无法无损解析的编号使用十进制字符串。"""
     return str(value) if isinstance(value, int) and value >= 2**53 else value
+
+
+def _verified_uid(account: dict[str, Any], expected_uid: str | None) -> str:
+    effective_uid = resolve_effective_uid()
+    if effective_uid is None:
+        raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
+    # 页面和前置校验只能限制执行身份，不能替服务端选择账号。
+    uid = str(effective_uid)
+    if any(value is not None and str(value) != uid for value in (expected_uid, account.get("mid"))):
+        raise AppError(ErrorCode.ACCOUNT_CHANGED, "当前账号已切换，操作未执行。请刷新账号并核对后再操作。")
+    return uid
 
 
 @app.get("/api/watch-users", tags=["stable"])
@@ -389,15 +397,7 @@ def api_start_job(request: JobRequest) -> dict[str, Any]:
         ids = params["expected_dynamic_ids"]
         if len(set(ids)) != len(ids) or not all(is_valid_dynamic_id(item) for item in ids):
             raise AppError(ErrorCode.VALIDATION_ERROR, "候选活动 ID 无效或重复")
-    account_uid: str | None = None
-    if request.action != "login":
-        effective_uid = resolve_effective_uid()
-        if effective_uid is None:
-            raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
-        account_uid = str(effective_uid)
-        # 页面和前置校验只能限制执行身份，不能替服务端选择账号。
-        if any(uid is not None and str(uid) != account_uid for uid in (request.expected_uid, account.get("mid"))):
-            raise AppError(ErrorCode.ACCOUNT_CHANGED, "当前账号已切换，任务未启动。请刷新账号并核对后再操作。")
+    account_uid = None if request.action == "login" else _verified_uid(account, request.expected_uid)
     job_id = runner.try_start(request.action, params, source="ui", account_uid=account_uid)
     if job_id is None:
         raise AppError(ErrorCode.JOB_BUSY, "已有任务正在运行")
@@ -563,12 +563,12 @@ def api_auto_schedule() -> dict[str, Any]:
 @app.get("/api/settings", tags=["stable"])
 def api_settings(include_setup: bool = True) -> dict[str, Any]:
     llm = get_llm_settings_public()
+    uid = resolve_effective_uid()
     payload = {
-        "participate_text": get_participate_text(),
+        "account_uid": str(uid) if uid else None,
+        **get_participate_settings_for_uid(str(uid) if uid else GLOBAL_SETTINGS_UID),
         "default_participate_text": DEFAULT_PARTICIPATE_TEXT,
-        "participate_fallback_text": get_participate_fallback_text(),
         "default_participate_fallback_text": DEFAULT_PARTICIPATE_FALLBACK_TEXT,
-        "participate_text_mode": get_participate_text_mode(),
         "default_participate_text_mode": DEFAULT_PARTICIPATE_TEXT_MODE,
         "llm": llm,
     }
@@ -708,16 +708,11 @@ def api_update_llm_settings(request: LlmSettingsRequest) -> dict[str, Any]:
 def api_update_participate_text(request: ParticipateTextRequest) -> dict[str, Any]:
     account = get_account_profile()
     require_login(account, message="请先扫码登录后再修改参与文案")
-    payload: dict[str, Any] = {}
+    uid = _verified_uid(account, request.expected_uid)
     try:
-        if request.participate_text_mode is not None:
-            payload["participate_text_mode"] = set_participate_text_mode(request.participate_text_mode)
-        if request.participate_text is not None:
-            payload["participate_text"] = set_participate_text(request.participate_text)
-        if request.participate_fallback_text is not None:
-            payload["participate_fallback_text"] = set_participate_fallback_text(
-                request.participate_fallback_text
-            )
+        payload = update_participate_settings_for_uid(
+            uid, request.model_dump(exclude_none=True, exclude={"expected_uid"})
+        )
     except OSError as exc:
         raise AppError(ErrorCode.INTERNAL, f"保存参与文案失败：{exc}") from exc
     if not payload:

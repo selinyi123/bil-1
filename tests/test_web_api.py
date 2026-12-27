@@ -105,13 +105,38 @@ def test_console_can_load_local_settings_without_another_platform_probe(isolated
 
 
 def test_save_participate_fallback_text_when_logged_in() -> None:
-    with patch("web.app.get_account_profile", return_value={"logged_in": True}):
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True, "mid": 25}),
+        patch("web.app.resolve_effective_uid", return_value=25),
+    ):
         resp = client.put(
             "/api/settings/participate-text",
             json={"participate_fallback_text": "好运连连！"},
         )
     assert resp.status_code == 200
     assert resp.json().get("participate_fallback_text") == "好运连连！"
+
+
+def test_participation_text_is_bound_to_one_account_and_written_in_one_update(isolated_home):
+    from src import user_settings
+
+    fields = {"participate_text_mode": "random_comment", "participate_text": "常用", "participate_fallback_text": "兜底"}
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True, "mid": 42}),
+        patch("web.app.resolve_effective_uid", return_value=42),
+        patch.object(user_settings, "_save_raw_for_uid", wraps=user_settings._save_raw_for_uid) as save,
+    ):
+        changed = client.put("/api/settings/participate-text", json={"expected_uid": "41", **fields})
+        assert changed.status_code == 409
+        save.assert_not_called()
+        response = client.put("/api/settings/participate-text", json={"expected_uid": "42", **fields})
+        assert response.json() == fields
+        save.assert_called_once_with(fields, "42")
+        loaded = client.get("/api/settings?include_setup=false").json()
+        assert loaded["account_uid"] == "42"
+        assert {key: loaded[key] for key in fields} == fields
+    with patch("web.app.resolve_effective_uid", return_value=41):
+        assert client.get("/api/settings?include_setup=false").json()["participate_text"] != "常用"
 
 
 def test_login_qrcode_does_not_crash() -> None:
