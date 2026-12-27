@@ -1258,8 +1258,11 @@ export async function handleJobCompletion(job: JobStatus) {
   const finishedDynamicIds = collectFinishedDynamicIds(job);
   if (job.action === "login" && job.state === "success") invalidateAccount();
   try {
-    await Promise.all([loadSummary(), syncProjectState()]);
-    await loadActivities();
+    const accountChanged = job.source === "ui" && job.account_uid && job.account_uid !== String(state.account?.mid);
+    if (!job.action?.startsWith("refresh_") || accountChanged || job.error_kind === "identity") {
+      await syncProjectState();
+    }
+    await Promise.all([loadSummary(), loadActivities()]);
     if (job.action === "refresh_watch") {
       await loadWatchUsers();
       if (job.state === "success") pulseWatchSyncCard();

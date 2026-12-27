@@ -69,7 +69,7 @@ export function bindLlmApiKeyToggle() {
 }
 
 export async function loadSettings() {
-  const settings = await fetchJSON<SettingsData>("/api/settings");
+  const settings = await fetchJSON<SettingsData>("/api/settings?include_setup=false");
   state.settings = settings;
   if (!document.querySelector("#save-participate-text.is-dirty")) renderParticipateSettings(settings);
   if (!document.querySelector("#save-llm-settings.is-dirty")) renderLlmSettingsForm(settings);

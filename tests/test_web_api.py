@@ -93,6 +93,15 @@ def test_settings_includes_participate_text_mode() -> None:
     data = resp.json()
     assert data.get("participate_text_mode") in {"custom", "random_comment"}
     assert data.get("default_participate_fallback_text") == "好运连连！"
+    assert "setup_complete" in data
+
+
+def test_console_can_load_local_settings_without_another_platform_probe(isolated_home):
+    with patch("web.app.get_account_profile", return_value={"logged_in": True}) as profile:
+        data = client.get("/api/settings?include_setup=false").json()
+    profile.assert_not_called()
+    assert "setup_complete" not in data
+    assert "llm" in data and "participate_text" in data
 
 
 def test_save_participate_fallback_text_when_logged_in() -> None:

@@ -560,11 +560,10 @@ def api_auto_schedule() -> dict[str, Any]:
     return {"ok": True, "slots": get_upcoming_slots(count=3)}
 
 
-def _build_settings_payload() -> dict[str, Any]:
-    account = get_account_profile()
+@app.get("/api/settings", tags=["stable"])
+def api_settings(include_setup: bool = True) -> dict[str, Any]:
     llm = get_llm_settings_public()
-    logged_in = bool(account.get("logged_in"))
-    return {
+    payload = {
         "participate_text": get_participate_text(),
         "default_participate_text": DEFAULT_PARTICIPATE_TEXT,
         "participate_fallback_text": get_participate_fallback_text(),
@@ -572,13 +571,10 @@ def _build_settings_payload() -> dict[str, Any]:
         "participate_text_mode": get_participate_text_mode(),
         "default_participate_text_mode": DEFAULT_PARTICIPATE_TEXT_MODE,
         "llm": llm,
-        "setup_complete": logged_in and bool(llm.get("ready")),
     }
-
-
-@app.get("/api/settings", tags=["stable"])
-def api_settings() -> dict[str, Any]:
-    return _build_settings_payload()
+    if include_setup:
+        payload["setup_complete"] = bool(get_account_profile().get("logged_in") and llm.get("ready"))
+    return payload
 
 
 @app.get("/api/settings/llm", tags=["stable"])

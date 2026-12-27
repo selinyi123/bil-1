@@ -162,7 +162,7 @@ test("a temporary outage keeps verified identity but an explicit expiry clears i
 
 test("refreshing settings also refreshes participation availability without reloading the tab", async ({ page }) => {
   let tested = false;
-  await page.route("**/api/settings", async route => {
+  await page.route(/\/api\/settings(?:\?.*)?$/, async route => {
     const response = await route.fetch();
     const settings = await response.json();
     settings.llm.test_passed = tested;
@@ -251,7 +251,12 @@ test("a delayed job receipt cannot undo a terminal event or overwrite a settings
   await page.locator('[data-section="overview"]').click();
   await page.locator('#section-overview [data-action="refresh_status"]').click();
   await expect.poll(() => posted).toBe(true);
-  const reloaded = page.waitForResponse(r => r.url().endsWith("/api/settings"));
+  const probes: string[] = [];
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (["/api/account", "/api/account/extras", "/api/settings"].includes(path)) probes.push(path);
+  });
+  const reloaded = page.waitForResponse(r => new URL(r.url()).pathname === "/api/activities");
   await page.evaluate(job => {
     for (const [name, value] of Object.entries({
       "job.snapshot": { state: "idle" },
@@ -264,6 +269,10 @@ test("a delayed job receipt cannot undo a terminal event or overwrite a settings
   await Promise.all([received, reloaded]);
   await expect(page.locator("#job-message")).toHaveText("终态已送达");
   await expect(page.locator('#section-overview [data-action="refresh_status"]')).toBeEnabled();
+  expect(probes).toEqual([]);
+  await page.locator("#sidebar-refresh-account").click();
+  await expect(page.locator("#sidebar-refresh-account")).toBeEnabled();
+  expect(probes).toContain("/api/settings");
   await expect(page.locator("#llm-model-name-input")).toHaveValue("我的未保存修改");
 });
 
