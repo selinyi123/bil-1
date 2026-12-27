@@ -19,18 +19,9 @@ import { showToast } from "./shell/toast";
 import { playOverviewEnter, setButtonLoading } from "./utils/motion";
 import { sanitizeUserText } from "./utils/text";
 import { bindDiagnosticsExport } from "./diagnostics/index";
-import { bindCheckUpdates, loadRuntimeInfo } from "./runtime/index";
+import { bindCheckUpdates, bindRuntime } from "./runtime/index";
 import { bindWatchUsers, loadWatchUsers } from "./watch/index";
 import { mountExtraPanels, renderAccountPool } from "./extra/index";
-
-function placeOperationalPanels(): void {
-  const overview = document.getElementById("section-overview");
-  if (!overview) return;
-  const tools = document.querySelector<HTMLElement>(".extra-tools-panel");
-  const logs = document.getElementById("extra-panel-logs");
-  if (tools && tools.parentElement !== overview) overview.appendChild(tools);
-  if (logs && logs.parentElement !== overview) overview.appendChild(logs);
-}
 
 export async function init() {
   initSystemPreferences();
@@ -60,12 +51,11 @@ export async function init() {
   bindAddAccount();
   bindDiagnosticsExport();
   bindCheckUpdates();
-  loadRuntimeInfo().catch(() => {});
+  bindRuntime();
 
   // 配置类 Extra Panels（Enhance / Notify）跟随 participate-settings 进入 Settings；
   // 中奖深检 / Cleanup / 运行日志是操作工具，仍属于 Overview，不混入 Settings。
   await mountExtraPanels().catch(() => {});
-  placeOperationalPanels();
 
   const startup = Promise.allSettled([syncProjectState(), fetchAutoStatus()]);
   const [initial] = await Promise.allSettled([loadSummary()]);

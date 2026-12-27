@@ -460,7 +460,8 @@ export async function mountExtraPanels(): Promise<void> {
   const notifyWrap = buildNotifyPanel();
   const tools = buildToolsPanel();
   const logs = buildLogsPanel();
-  container.append(enhanceWrap, notifyWrap, tools, logs);
+  container.append(enhanceWrap, notifyWrap);
+  document.getElementById("runtime-check")!.before(tools, logs);
 
   bindEnhancePanel(enhanceWrap);
   bindNotifyPanel(notifyWrap);

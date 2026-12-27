@@ -322,6 +322,8 @@
               <p class="caption">加载账号信息中…</p>
             </article>
 
+            <button class="btn runtime-alert" id="runtime-alert" type="button" aria-controls="runtime-check" hidden></button>
+
             <div class="stats-grid" id="stats-grid"></div>
 
             <article class="panel quick-actions">
@@ -432,71 +434,49 @@
               </div>
             </article>
 
-            <article class="panel project-showcase">
+            <article class="panel project-showcase" id="runtime-check" aria-labelledby="runtime-title">
               <div class="project-showcase-grid">
                 <div class="project-showcase-main">
                   <div class="project-showcase-intro">
-                    <p class="eyebrow">Open Source</p>
-                    <h2 class="project-showcase-title">bilibinggo</h2>
-                    <p class="project-showcase-desc">聚合 B 站抽奖 UP 合集，增量发现活动、本地管理参与状态，Web 控制台一键参与互动 / 转发 / 预约抽奖。</p>
+                    <p class="eyebrow">本机配置</p>
+                    <h2 class="project-showcase-title" id="runtime-title" tabindex="-1">运行自检</h2>
+                    <p id="runtime-health-hint" role="status">正在读取本机配置…</p>
                   </div>
-                  <ul class="project-highlights" aria-label="项目能力">
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">本地 SQLite</span>
-                      <span class="project-highlight-text">活动、参与与任务落盘，数据只在你的电脑上</span>
-                    </li>
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">实时进度</span>
-                      <span class="project-highlight-text">SSE 推送任务日志，断线自动回退轮询</span>
-                    </li>
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">本机私有</span>
-                      <span class="project-highlight-text">仅绑定 127.0.0.1，Cookie 与密钥不上传</span>
-                    </li>
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">跨平台包</span>
-                      <span class="project-highlight-text">Windows 安装 / 便携，macOS Apple Silicon</span>
-                    </li>
-                  </ul>
+                  <ul id="runtime-findings" aria-label="自检结果"></ul>
+                  <p class="project-showcase-desc">检查本机文件权限、登录文件、模型配置和服务地址。不会连接平台验证登录或发送通知。</p>
                   <div class="project-showcase-actions">
-                    <a class="btn btn-primary btn-pill project-btn" href="https://github.com/selinyi123/bil-1" target="_blank" rel="noopener">访问 GitHub 仓库</a>
+                    <button type="button" class="btn btn-secondary btn-pill" id="refresh-runtime">重新自检</button>
                     <button type="button" class="btn btn-ghost btn-pill" id="export-diagnostics">导出诊断包</button>
                   </div>
                 </div>
                 <div class="project-showcase-side">
                   <div class="project-meta">
-                    <div class="project-meta-row">
-                      <span class="project-info-label">Repository</span>
-                      <span class="project-info-value">selinyi123 / bil-1</span>
-                    </div>
                     <div class="project-meta-pairs">
                       <div class="project-meta-item">
-                        <span class="project-info-label">Author</span>
-                        <span class="project-info-value">victor</span>
-                      </div>
-                      <div class="project-meta-item">
-                        <span class="project-info-label">License</span>
-                        <span class="project-info-value">MIT</span>
-                      </div>
-                      <div class="project-meta-item">
-                        <span class="project-info-label">Version</span>
+                        <span class="project-info-label">Binggo 版本</span>
                         <span class="project-info-value" id="runtime-version">—</span>
                       </div>
                       <div class="project-meta-item">
-                        <span class="project-info-label">Runtime</span>
+                        <span class="project-info-label">运行方式</span>
                         <span class="project-info-value" id="runtime-label">—</span>
                       </div>
                     </div>
-                    <div class="project-meta-row project-meta-row--path">
+                    <div class="project-meta-row">
                       <span class="project-info-label">数据目录</span>
-                      <span class="project-info-value project-meta-path" id="runtime-data-dir" title="">—</span>
+                      <span class="project-info-value project-meta-path" id="runtime-data-dir">—</span>
+                    </div>
+                    <div class="project-meta-row">
+                      <button type="button" class="btn btn-secondary btn-compact btn-pill" id="copy-user-dir" disabled>复制用户目录</button>
+                      <input class="input" id="runtime-home" aria-label="用户目录" readonly hidden>
+                      <span class="caption">备份整个用户目录，保留 config 和 data。请妥善保管其中的登录凭据。</span>
                     </div>
                   </div>
                   <div class="project-showcase-side-actions">
                     <button type="button" class="btn btn-secondary btn-pill btn-compact" id="check-updates">检查更新</button>
-                    <a class="btn btn-ghost btn-pill btn-compact" id="open-releases" href="https://github.com/selinyi123/bil-1/releases" target="_blank" rel="noopener">Releases</a>
+                    <a class="btn btn-ghost btn-pill btn-compact" id="open-releases" href="https://github.com/selinyi123/bil-1/releases" target="_blank" rel="noopener">版本记录</a>
+                    <a class="btn btn-ghost btn-pill btn-compact" href="https://github.com/selinyi123/bil-1" target="_blank" rel="noopener">GitHub</a>
                   </div>
-                  <p class="caption" id="runtime-health-hint" hidden></p>
+                  <span class="caption">bilibinggo · victor · MIT</span>
                 </div>
               </div>
             </article>

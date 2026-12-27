@@ -321,6 +321,54 @@ test("the console stays usable when the first summary fetch fails", async ({ pag
   await expect(page.locator("#activities-body [data-dynamic-id]").first()).toBeVisible();
 });
 
+test("local checks show every finding in priority order, recover from bad reads and copy only on request", async ({ page }) => {
+  const home = "D:/local/checks";
+  const healthy = { ok: true, version: "fixture", runtime: "dev", user_home: home, data_dir: home + "/data", findings: [] };
+  let response: any = { ...healthy, findings: [
+    { severity: "warning", message: "请检查文件权限", path: "internal-only" },
+    { severity: "info", message: "本机提示" },
+    { severity: "error", message: "检查 <b>绑定地址</b>" },
+  ] };
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: (s: string) => {
+      if ((window as any).copied) throw new Error("clipboard unavailable");
+      (window as any).copied = s;
+    } },
+  }));
+  await page.route("**/api/runtime", r => response ? r.fulfill({ json: response }) : r.abort());
+  await gotoOverview(page);
+  const alert = page.locator("#runtime-alert");
+  const hint = page.locator("#runtime-health-hint");
+  const copy = page.locator("#copy-user-dir");
+  const refresh = page.locator("#refresh-runtime");
+  await expect(alert).toContainText("2 项");
+  await alert.click();
+  await expect(page.locator("#runtime-title")).toBeFocused();
+  const items = page.locator("#runtime-findings li");
+  await expect(items).toHaveCount(3);
+  await expect(items.first()).toContainText("检查 <b>绑定地址</b>");
+  await expect(items.last()).toContainText("本机提示");
+  await expect(page.locator("#runtime-findings")).not.toContainText("internal-only");
+  expect(await page.evaluate(() => (window as any).copied)).toBeUndefined();
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => (window as any).copied)).toBe(home);
+  await copy.click();
+  await expect(page.locator("#runtime-home")).toBeFocused();
+  await expect(page.locator("#runtime-home")).toHaveJSProperty("selectionEnd", home.length);
+  for (response of [null, { ...healthy, findings: [null] }]) {
+    await refresh.click();
+    await expect(hint).toContainText("未完成");
+    await expect(copy).toBeDisabled();
+    await expect(refresh).toBeEnabled();
+  }
+  response = healthy;
+  await refresh.click();
+  await expect(hint).toContainText("未发现异常");
+  await expect(items).toHaveCount(0);
+  await expect(alert).toBeHidden();
+  await expect(copy).toBeEnabled();
+});
+
 test("recent jobs reveal only the selected result and explain issues without resubmitting", async ({ page }) => {
   const base = { action: "refresh_status", state: "success", source: "ui", account_uid: "42",
     started_at: 1798000000, finished_at: 1798000030, attention: "", label: "刷新状态" };
@@ -461,6 +509,7 @@ test("source drafts survive a different save, typing during save and navigating 
   const save = page.locator('[data-source-setting-action="save-ds9"]');
   const refresh = page.locator('[data-managed-source="DS-9"] [data-action]');
   await sources.click();
+  await expect(refresh).toBeVisible();
   await expect(topics).toHaveValue("福利");
   await ids.fill("123456789012345678");
   await topics.fill("话题一");
@@ -478,11 +527,13 @@ test("source drafts survive a different save, typing during save and navigating 
   await expect(save).toBeDisabled();
   await openActivities(page);
   await sources.click();
+  await expect(refresh).toBeVisible();
   await expect(refresh).toBeEnabled();
   await expect(ids).toHaveValue("123456789012345678");
   fail = true;
   await openActivities(page);
   await sources.click();
+  await expect(page.locator("[data-source-settings-feedback]")).toBeVisible();
   await expect(page.locator("[data-source-settings-feedback]")).toContainText("加载失败");
   await expect(ids).toHaveValue("123456789012345678");
   await expect(page.locator('[data-source-setting-action="save-ds8"]')).toBeDisabled();

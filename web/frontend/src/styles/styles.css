@@ -2274,37 +2274,31 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   text-wrap: pretty;
 }
 
-.project-highlights {
-  list-style: none;
-  margin: 0;
-  padding: 12px 0 0;
+.btn.runtime-alert {
+  color: var(--warning);
+  background: var(--warning-soft);
+  white-space: normal;
+}
+#runtime-health-hint { margin: 0; font-size: 14px; color: var(--success); }
+#runtime-findings { list-style: none; margin: 0; padding: 0; }
+#runtime-findings:empty { display: none; }
+#runtime-findings li {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px 16px;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 0;
   border-top: 1px solid var(--border-soft);
-}
-
-.project-highlight {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 0;
-}
-
-.project-highlight-title {
+  overflow-wrap: anywhere;
   font-size: 13px;
-  font-weight: 700;
-  color: var(--foreground);
-  letter-spacing: -0.01em;
+  line-height: 1.6;
 }
-
-.project-highlight-text {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--foreground-muted);
-}
-
+#runtime-findings strong { color: var(--foreground-muted); }
+#runtime-findings [data-level="warning"] strong,
+#runtime-health-hint[data-level="warning"] { color: var(--warning); }
+#runtime-findings [data-level="error"] strong,
+#runtime-health-hint[data-level="error"] { color: var(--danger); }
+#copy-user-dir { align-self: start; margin-bottom: 6px; }
+#runtime-home { min-width: 0; width: 100%; }
 .project-showcase-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2346,15 +2340,9 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px 12px;
-  padding: 10px 0;
-  border-top: 1px solid var(--border-soft);
+  padding: 2px 0 10px;
   border-bottom: 1px solid var(--border-soft);
 }
-
-.project-meta-row--path {
-  padding-top: 2px;
-}
-
 .project-info-label {
   font-size: 11px;
   font-weight: 700;
@@ -2377,9 +2365,8 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   font-weight: 500;
   line-height: 1.45;
   color: var(--foreground-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  user-select: all;
 }
 
 .project-showcase-side-actions {
@@ -2391,13 +2378,6 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
 .project-showcase-side-actions .btn {
   min-height: 34px;
-}
-
-.project-btn {
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .overview-stack {
@@ -6794,14 +6774,6 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
     border-left: none;
     border-top: 1px solid var(--border-soft);
   }
-
-  .project-meta-path {
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-  }
-
 }
 
 @media (max-width: 960px) {
@@ -6892,12 +6864,6 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
   .watch-user-grid {
     max-height: none;
-  }
-}
-
-@media (max-width: 640px) {
-  .project-highlights {
-    grid-template-columns: 1fr;
   }
 }
 
