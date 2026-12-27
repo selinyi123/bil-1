@@ -758,6 +758,35 @@ test("account overrides use independent forms and cleanup follows the saved part
   expect((await (await request.get(url)).json()).has_override).toBe(false);
 });
 
+test("unreadable account settings stay protected until the user confirms restoring shared settings", async ({ page, request }) => {
+  const path = "/api/settings/enhance";
+  const local = path + "?account_uid=999001";
+  const shared = (await (await request.get(path)).json()).config;
+  expect((await request.put(local, { data: { topic: "独立范围" } })).ok()).toBe(true);
+  try {
+    await page.route("**/api/settings/enhance?account_uid=999001", route =>
+      route.request().method() === "GET"
+        ? route.fulfill({ status: 500, json: { message: "独立配置无法读取" } }) : route.continue());
+    await gotoOverview(page);
+    await page.locator('[data-section="settings"]').click();
+    const panel = page.locator("#extra-panel-enhance");
+    const reset = panel.locator("[data-reset-override]");
+    await expect(panel.locator("[data-extra-load-error]")).toContainText("保存已禁用");
+    await expect(panel.locator("[data-extra-save]")).toBeDisabled();
+    await reset.click();
+    await page.keyboard.press("Escape");
+    expect((await (await request.get(local)).json()).config.topic).toBe("独立范围");
+    await reset.click();
+    await page.locator("#app-confirm-yes").click();
+    await expect(reset).toBeHidden();
+    await expect(panel.locator("[data-extra-save]")).toBeEnabled();
+    await expect(panel.locator("[data-extra-load-error]")).toBeHidden();
+    expect(await (await request.get(path)).json()).toMatchObject({ has_override: false, config: shared });
+  } finally {
+    await request.delete(local);
+  }
+});
+
 test("invalid delays and rounded mention IDs cannot overwrite saved settings", async ({ page }) => {
   let saves = 0;
   page.on("request", r => {
