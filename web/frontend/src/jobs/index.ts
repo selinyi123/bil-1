@@ -12,7 +12,7 @@ import { loadRecentJobs } from "./history";
 import { confirmRefreshAll } from "../shell/confirm";
 import { switchSection } from "../shell/nav";
 import { dismissRunningToasts, showToast } from "../shell/toast";
-import { formatJobProgressDisplay, formatProgressDetail, formatProgressTitle, formatToastDetail } from "../utils/format";
+import { formatJobProgressDisplay, formatProgressDetail, formatProgressTitle, formatToastDetail, jobStateLabels, jobTone } from "../utils/format";
 import { clearActionButtonLoading, flashActivityRows, flashSourceRow, prefersReducedMotion, pulseWatchSyncCard, setButtonLoading, setSourceRowUpdating } from "../utils/motion";
 import { syncSourceControls } from "../sources/settings";
 import { renderAccountPool } from "../extra/index";
@@ -179,7 +179,7 @@ export function classifyFailureText(message: string | undefined, action: string 
   };
 }
 export function classifyJobFailure(job: JobStatus) {
-  if (job.result?.outcome_unknown || job.message?.includes("写入结果未知")) {
+  if (job.attention === "unknown" || job.result?.outcome_unknown || job.message?.includes("写入结果未知")) {
     return {
       kind: "outcome_unknown",
       severity: "warning",
@@ -273,11 +273,11 @@ export function showFailureToast(failure: FailureLike | null, job: JobLike | nul
     showToast(failure?.message || "提示", "info", failure?.hint || "");
     return;
   }
-  const actions = (failure.actions || []).map((action) => ({
+  const actions = (job?.source === "auto" ? [] : failure.actions || []).map((action) => ({
     label: action.label,
     onClick: () => executeFailureAction(action.id),
   }));
-  showToast(failure.message || "", "error", failure.hint || formatToastDetail(job) || "", actions);
+  showToast(failure.message || "", failure.severity === "warning" ? "warning" : "error", failure.hint || formatToastDetail(job) || "", actions);
 }
 
 export function ensureQrcodeModalVisible() {
@@ -386,22 +386,19 @@ async function cancelLoginJob(id: number) {
 
 export function syncLogDockTone(job: JobStatus) {
   if (!logDock) return;
-  const jobState = job?.state || "idle";
-  let tone = "idle";
-  if (jobState === "running") tone = "running";
-  else if (jobState === "success") tone = "success";
-  else if (jobState === "error" || jobState === "interrupted") tone = "error";
+  const jobState = job.attention || job.state || "idle";
+  const tone = jobTone(jobState);
 
   logDock.dataset.tone = tone;
   logDock.classList.toggle("is-idle", tone === "idle");
   logDock.classList.toggle("is-running", tone === "running");
   logDock.classList.toggle("is-success", tone === "success");
   logDock.classList.toggle("is-error", tone === "error");
+  logDock.classList.toggle("is-warning", tone === "warning");
 
   const statusEl = document.getElementById("log-dock-status");
   if (statusEl) {
-    const labels: Record<string, string> = { idle: "空闲", running: "运行中", success: "已完成", error: "失败", cancelled: "已取消", interrupted: "已中断" };
-    statusEl.textContent = labels[jobState] || "空闲";
+    statusEl.textContent = jobStateLabels[jobState] || "未知";
     statusEl.className = `log-dock-status is-${tone}`;
   }
   if (logDockBadge) {
@@ -810,7 +807,7 @@ export function showParticipationResult(job: JobStatus) {
   let title = "参与未完成";
   const allSucceeded =
     job.state === "success" && total > 0 && joined >= total && failed === 0;
-  if (result.outcome_unknown) {
+  if (job.attention === "unknown" || result.outcome_unknown) {
     tone = "is-partial";
     icon = "?";
     title = "参与结果待核实";
@@ -1211,6 +1208,8 @@ export async function handleJobCompletion(job: JobStatus) {
   if (isCurrent) dismissRunningToasts();
 
   const isParticipation = job.action === "participate" || job.action === "participate_triple";
+  const refresh = SYNC_TOAST_ACTIONS.has(job.action || "");
+  const autoRefresh = refresh && job.source === "auto";
   if (isCurrent && job.action === "login" && job.state === "success" && !state.qrcodeDismissed) {
     renderQrcodeLoginState({
       ...job,
@@ -1228,11 +1227,19 @@ export async function handleJobCompletion(job: JobStatus) {
     } else {
       showParticipationResult(job);
     }
+  } else if (job.attention === "unknown") {
+    showFailureToast(classifyJobFailure(job), job);
+  } else if (refresh && job.attention === "partial") {
+    // 面板已显示本批次每步的回执，弹窗会遮住下一步。
+    if (!autoRefresh || !state.autoDockOpen) {
+      showToast(`${sanitizeUserText(job.label) || "刷新"}部分完成`, "warning",
+        sanitizeUserText(job.message) || "请在最近任务中查看详情");
+    }
   } else if (job.state === "success") {
     if (job.action === "check_prize" || job.action === "clear_follows") {
-      const warning = job.result?.partial || job.result?.ack_failed || job.result?.delivery_unconfirmed;
+      const warning = job.attention === "partial" || job.result?.partial || job.result?.ack_failed || job.result?.delivery_unconfirmed;
       showToast(sanitizeUserText(job.message) || "任务完成", warning ? "warning" : "success");
-    } else if (job.action && SYNC_TOAST_ACTIONS.has(job.action)) {
+    } else if (refresh && !autoRefresh) {
       const detail = formatToastDetail(job);
       showToast(sanitizeUserText(job.message) || "任务完成", "success", detail);
     }
@@ -1265,7 +1272,9 @@ export async function handleJobCompletion(job: JobStatus) {
   }
   try {
     const accountChanged = job.source === "ui" && job.account_uid && job.account_uid !== String(state.account?.mid);
-    if (!job.action?.startsWith("refresh_") || accountChanged || job.error_kind === "identity") {
+    const autoSkip = job.action === "participate_triple" && job.source === "auto" &&
+      job.state === "success" && job.result?.skipped && !job.attention;
+    if ((!refresh && !autoSkip) || accountChanged || job.error_kind === "identity") {
       await syncProjectState();
     }
     await Promise.all([loadSummary(), loadActivities()]);

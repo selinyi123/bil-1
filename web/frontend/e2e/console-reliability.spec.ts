@@ -200,6 +200,124 @@ test("refreshing settings also refreshes participation availability without relo
   }
 });
 
+test("refresh steps retain the scheduler's active and completed states", async ({ page }) => {
+  let finished = false;
+  const steps = ["一键更新活动链接", "更新监控用户动态", "刷新任务状态"]
+    .map((label, index) => ({ index, label, status: ["done", "active", "pending"][index] }));
+  await page.route("**/api/auto/status", r => r.fulfill({ json: {
+    state: "running", refresh_batch_key: finished ? "2026-12-28-00" : null,
+    job_probe: finished ? { job_state: "success", job_attention: "partial", job_label: "刷新任务状态" } : {},
+    refresh_pipeline: { active: !finished, step_index: finished ? -1 : 1, steps },
+  } }));
+  await gotoOverview(page);
+  await expect(page.locator("#connection-status")).toHaveText("实时更新");
+  await page.locator("#auto-dock-toggle").click();
+  const rows = page.locator("#auto-dock-pipeline .auto-dock-step");
+  await expect(page.locator(".auto-dock-pipeline-block")).toHaveClass(/is-active/);
+  await expect(rows.nth(1)).toContainText("更新监控用户动态");
+  expect(await rows.evaluateAll(nodes => nodes.map(n => n.getAttribute("data-status"))))
+    .toEqual(["done", "active", "pending"]);
+  await expect(rows.nth(1)).toHaveAttribute("aria-current", "step");
+  await page.keyboard.press("Escape");
+  finished = true;
+  steps.forEach((step, i) => { step.status = ["done", "skipped", "partial"][i]; });
+  await page.locator("#auto-dock-toggle").click();
+  await expect(page.locator(".auto-dock-pipeline-note")).toContainText("12-28 00:00");
+  await expect(page.locator(".auto-dock-step-state")).toHaveText(["已完成", "已跳过", "部分完成"]);
+  await expect(page.locator("#auto-dock-job")).toHaveText("部分完成 · 刷新任务状态");
+  await expect(page.locator("#auto-dock-job")).toHaveAttribute("data-tone", "warning");
+});
+
+test("hidden auto countdown pauses and resumes on the next slot without posting", async ({ page }) => {
+  let reads = 0;
+  let resuming = false;
+  const writes: string[] = [];
+  await page.clock.install();
+  await page.route("**/api/auto/status", r => {
+    reads++;
+    return r.fulfill({ json: {
+      state: "running", server_now_unix: 1800000000,
+      next_slot: { at_unix: 1800000000 + (resuming ? 180 : 8), hint: resuming ? "下一刻度" : "当前刻度" },
+    } });
+  });
+  page.on("request", r => { if (r.method() !== "GET") writes.push(new URL(r.url()).pathname); });
+  await gotoOverview(page);
+  await expect(page.locator("#connection-status")).toHaveText("实时更新");
+  await page.locator("#auto-dock-toggle").click();
+  await expect(page.locator("#auto-dock-hint")).toHaveText("当前刻度");
+  const before = reads;
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    const counter = { changes: 0 };
+    const watch = new MutationObserver(changes => { counter.changes += changes.length; });
+    for (const id of ["auto-dock-countdown", "auto-dock-toggle-meta"]) {
+      watch.observe(document.getElementById(id)!, { childList: true, characterData: true, subtree: true });
+    }
+    Object.assign(window, { counter });
+  });
+  await page.clock.runFor(12000);
+  expect(await page.evaluate(() => (window as any).counter.changes)).toBe(0);
+  expect(reads).toBe(before);
+  resuming = true;
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.locator("#auto-dock-hint")).toHaveText("下一刻度");
+  await expect(page.locator("#auto-dock-countdown")).not.toHaveText("00:00");
+  expect(reads).toBe(before + 1);
+  expect(writes).toEqual([]);
+});
+
+test("automatic receipts distinguish partial results and quiet skips from real failures", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { EventSource: class extends EventTarget {
+      constructor() { super(); Object.assign(window, { stream: this }); }
+      close() {}
+    } });
+  });
+  await gotoOverview(page);
+  await expect.poll(() => page.evaluate(() => Boolean((window as any).stream))).toBe(true);
+  await expect(page.locator("#activities-cards > *").first()).toBeAttached();
+  const probes: string[] = [];
+  page.on("request", r => {
+    const path = new URL(r.url()).pathname;
+    if (["/api/account", "/api/account/extras", "/api/settings"].includes(path) || r.method() !== "GET") probes.push(path);
+  });
+  const end = async (id: number, payload: object) => {
+    const finished = page.waitForResponse(r => new URL(r.url()).pathname === "/api/activities");
+    await page.evaluate(data => {
+      (window as any).stream.dispatchEvent(new MessageEvent("job.terminal", { data: JSON.stringify(data) }));
+    }, { id, source: "auto", account_uid: "999001", action: "refresh_watch", state: "error", ...payload });
+    await finished;
+  };
+  await end(5710, { action: "participate_triple", state: "success", result: { skipped: true, from_auto: true } });
+  expect(probes).toEqual([]);
+  await end(5711, { attention: "partial", message: "更新了两条动态", result: { partial_failure: true } });
+  const warning = page.locator(".toast-warning");
+  await expect(warning).toContainText("部分完成");
+  await expect(page.locator("#log-dock-status")).toHaveText("部分完成");
+  await expect(page.locator("#log-dock-status")).toHaveClass(/is-warning/);
+  await expect(warning.locator(".toast-action-btn")).toHaveCount(0);
+  await warning.locator(".toast-close").click();
+  await page.locator("#auto-dock-toggle").click();
+  await end(5712, { state: "success", attention: "partial", result: { sources_failed: 1 } });
+  await end(5713, { state: "success", message: "状态已刷新" });
+  await expect(page.locator(".toast")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await end(5714, { message: "本次刷新失败", attention: "error" });
+  await expect(page.locator(".toast-error")).toContainText("本次刷新失败");
+  await expect(page.locator(".toast-action-btn")).toHaveCount(0);
+  await expect(page.locator("#log-dock-status")).toHaveText("失败");
+  await page.locator(".toast-error .toast-close").click();
+  await end(5715, { state: "success", attention: "unknown", message: "仍有操作需要核对" });
+  await expect(page.locator("#log-dock-status")).toHaveText("待核实");
+  await expect(page.locator(".toast-warning")).toContainText("请先到 B 站核对");
+  await expect(page.locator(".toast-success, .toast-action-btn")).toHaveCount(0);
+  expect(probes).toEqual([]);
+});
+
 test("scheduled participation is explicit and rotation resets after stopping", async ({ page }) => {
   let running = false;
   const starts: object[] = [];

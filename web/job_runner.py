@@ -4,7 +4,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from src.app_logging import get_logger
@@ -21,6 +21,7 @@ from src.job_store import (
     get_job,
     get_latest_job,
     insert_running_job,
+    job_attention,
     mark_interrupted_running,
     prune_old_jobs,
     truncate_log_summary,
@@ -110,6 +111,7 @@ class JobStatus:
     progress_step: int = 0
     progress_total: int = 0
     progress_message: str = ""
+    error_kind: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -127,6 +129,8 @@ class JobStatus:
             "progress_step": self.progress_step,
             "progress_total": self.progress_total,
             "progress_message": self.progress_message,
+            "error_kind": self.error_kind,
+            "attention": job_attention(self.state, self.result),
         }
 
 
@@ -175,26 +179,12 @@ def _status_from_row(row: dict[str, Any]) -> JobStatus:
         progress_step=int(row.get("progress_step") or 0),
         progress_total=int(row.get("progress_total") or 0),
         progress_message=str(row.get("message") or ""),
+        error_kind=row.get("error_kind"),
     )
 
 
 def _copy_status(status: JobStatus) -> JobStatus:
-    return JobStatus(
-        id=status.id,
-        state=status.state,
-        action=status.action,
-        label=status.label,
-        source=status.source,
-        account_uid=status.account_uid,
-        started_at=status.started_at,
-        finished_at=status.finished_at,
-        message=status.message,
-        log=status.log,
-        result=dict(status.result) if isinstance(status.result, dict) else status.result,
-        progress_step=status.progress_step,
-        progress_total=status.progress_total,
-        progress_message=status.progress_message,
-    )
+    return replace(status, result=dict(status.result) if isinstance(status.result, dict) else status.result)
 
 
 def _append_memory_log(current: str, chunk: str) -> str:
@@ -415,6 +405,7 @@ class JobRunner:
                         started_at=now,
                         finished_at=int(time.time()),
                         message="任务线程启动失败",
+                        error_kind="internal",
                     )
                     self._cancel_event = None
             writer_lock.release()
@@ -472,6 +463,7 @@ class JobRunner:
             label=current.label if current.id == job_id else "",
             source=current.source if current.id == job_id else "system",
             message="任务记录已丢失",
+            error_kind="interrupted",
             finished_at=int(time.time()),
         )
 
@@ -595,8 +587,6 @@ class JobRunner:
                 return
             progress_step = self._status.progress_step
             progress_total = self._status.progress_total
-            action_name = self._status.action
-            account_uid = self._status.account_uid
             # 任务终结即清空：它今天靠单任务槽保证不串号，但那是隐式依赖。
             # 将来多一个槽或多一条 resume 路径时，残留值的故障形态是
             # "请求静默地以上一个轮转账号的身份发出去"——正是身份策略要防的事。
@@ -651,7 +641,7 @@ class JobRunner:
         duration_ms: int | None = None
         if started_mono is not None:
             duration_ms = max(0, int((time.perf_counter() - started_mono) * 1000))
-        publish_terminal = False
+        terminal = None
         with self._lock:
             if self._run_started_mono is not None:
                 if duration_ms is None:
@@ -665,20 +655,10 @@ class JobRunner:
                 self._status.result = result
                 self._status.progress_step = progress_step
                 self._status.progress_total = progress_total
-                publish_terminal = True
-        if publish_terminal:
-            _publish_job_event(
-                "job.terminal",
-                {
-                    "id": job_id,
-                    "state": state,
-                    "action": action_name,
-                    "account_uid": account_uid,
-                    "message": message,
-                    "log": log,
-                    "result": result,
-                },
-            )
+                self._status.error_kind = error_kind
+                terminal = self._status.to_dict()
+        if terminal is not None:
+            _publish_job_event("job.terminal", terminal)
         # 已通过「本 job 仍为 running」守卫：即使内存槽已被替换，仍写 job.end 便于轨迹对齐
         log_event(
             logger,

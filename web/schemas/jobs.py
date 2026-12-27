@@ -154,6 +154,8 @@ class JobStatusOut(BaseModel):
     progress_step: int = 0
     progress_total: int = 0
     progress_message: str = ""
+    error_kind: str | None = None
+    attention: str = ""
 
 
 class JobStartOut(BaseModel):

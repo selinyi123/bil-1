@@ -445,6 +445,35 @@ def test_resume_publishes_next_slot_without_replaying_a_missed_triple(monkeypatc
     assert snapshots == ["2026-12-27 14:05:00", "2026-12-27 14:10:00"]
 
 
+def test_refresh_progress_keeps_skipped_and_partial_steps_when_the_next_job_runs(monkeypatch, isolated_home):
+    scheduler = AutoScheduler()
+    seen = []
+
+    def run_step(action, *, pipeline_index):
+        scheduler._set_pipeline(active=True, step_index=pipeline_index, waiting=True)
+        steps = scheduler.get_status()["refresh_pipeline"]["steps"]
+        seen.append((action, [step["status"] for step in steps]))
+        if action == "refresh_watch":
+            exc = RuntimeError("部分完成")
+            exc.error_kind = "business_partial"
+            raise exc
+        return {"skipped": action == "refresh_all", "job": {"state": "success", "attention": "partial"}}
+
+    monkeypatch.setattr(scheduler, "_schedule_auto_snapshot", lambda **kwargs: None)
+    monkeypatch.setattr(scheduler, "_click_and_wait", run_step)
+    scheduler._run_refresh_batch("2026-12-27-21")
+    assert seen == [
+        ("refresh_all", ["waiting", "pending", "pending"]),
+        ("refresh_watch", ["skipped", "waiting", "pending"]),
+        ("refresh_status", ["skipped", "partial", "waiting"]),
+    ]
+    status = scheduler.get_status()
+    assert not status["refresh_pipeline"]["active"]
+    assert [s["status"] for s in status["refresh_pipeline"]["steps"]] == ["skipped", "partial", "partial"]
+    assert status["refresh_batch_key"] == "2026-12-27-21"
+    assert "跳过" in status["logs"][-1]["message"] and "部分完成" in status["logs"][-1]["message"]
+
+
 def test_next_slot_before_refresh() -> None:
     now = datetime(2026, 7, 17, 2, 56, tzinfo=timezone(timedelta(hours=8)))
     slot = _next_slot(now)

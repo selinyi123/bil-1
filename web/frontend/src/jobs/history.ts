@@ -1,13 +1,9 @@
 import { fetchJSON } from "../api/client";
 import type { JobStatus } from "../types";
-import { formatUnixTimestamp } from "../utils/format";
+import { formatUnixTimestamp, jobStateLabels } from "../utils/format";
 import { escapeHtml, sanitizeUserText } from "../utils/text";
 
 type Entry = JobStatus & { id: number; state: string; attention: string };
-const labels: Record<string, string> = {
-  running: "运行中", success: "已完成", cancelled: "已取消", error: "失败",
-  partial: "部分完成", interrupted: "已中断", unknown: "待核实",
-};
 const filter = document.getElementById("history-attention")!;
 const more = document.getElementById("history-more")!;
 const list = document.getElementById("history-list")!;
@@ -38,7 +34,7 @@ function render() {
       <span class="history-time">${when}</span>
       <span class="history-label">${escapeHtml(job.label || job.action)}</span>
       <span class="history-origin">${escapeHtml(origin(job))}</span>
-      <span class="history-state" data-state="${escapeHtml(status)}">${labels[status] || "未知"}</span>
+      <span class="history-state" data-state="${escapeHtml(status)}">${jobStateLabels[status] || "未知"}</span>
       <span aria-hidden="true">›</span>
     </button>`;
   }).join("") || `<p class="caption">${filtered ? "当前记录没有需留意的任务。" : "暂无任务。刷新活动、参与或检查中奖后，可在这里查看结果。"}</p>`;
@@ -96,7 +92,7 @@ async function showDetail(entry: Entry) {
     const elapsed = Number(job.finished_at) - Number(job.started_at);
     if (job.finished_at && elapsed >= 0) meta.textContent += ` · 耗时 ${elapsed} 秒`;
     const status = entry.attention || job.state || entry.state;
-    message.textContent = [labels[status], sanitizeUserText(job.message)].filter(Boolean).join(" · ");
+    message.textContent = [jobStateLabels[status], sanitizeUserText(job.message)].filter(Boolean).join(" · ");
     note.textContent = advice(entry, job.result || {});
     note.hidden = !note.textContent;
     log.textContent = sanitizeUserText(job.log) || "没有可显示的日志。";

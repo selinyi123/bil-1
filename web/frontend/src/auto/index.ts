@@ -6,18 +6,14 @@ import { fetchJSON } from "../api/client";
 import { autoDock, autoDockBadge, autoDockCountdown, autoDockFatal, autoDockFatalText, autoDockHint, autoDockJob, autoDockPanel, autoDockPhase, autoDockPipeline, autoDockScheduler, autoDockStartBtn, autoDockStatus, autoDockStopBtn, autoDockToggle, autoDockToggleMeta } from "../dom";
 import { openAppConfirm } from "../shell/confirm";
 import { showToast } from "../shell/toast";
-import { formatAutoCountdown } from "../utils/format";
+import { formatAutoCountdown, jobStateLabels, jobTone } from "../utils/format";
 import { prefersReducedMotion } from "../utils/motion";
 import { sanitizeUserText, escapeHtml } from "../utils/text";
 import type { AutoStatus } from "../types";
 
-interface AutoNextSlot {
-  at_unix?: number;
-  hint?: string;
-}
-
 interface AutoJobProbe {
   job_state?: string;
+  job_attention?: string;
   job_label?: string;
   job_action?: string;
 }
@@ -39,12 +35,6 @@ interface AutoScheduleSlot {
   label?: string;
   action_label?: string;
   actions?: Array<{ label?: string; action?: string }>;
-}
-
-/** next_slot 在 AutoStatus 中声明为 number|null，实际后端为对象形态，统一取对象形态。 */
-function getNextSlot(status: AutoStatus | null | undefined): AutoNextSlot | null {
-  const slot = status?.next_slot;
-  return slot !== null && typeof slot === "object" ? (slot as AutoNextSlot) : null;
 }
 
 function getJobProbe(status: AutoStatus | null | undefined): AutoJobProbe {
@@ -99,28 +89,24 @@ export function resolveAutoSchedulerText(status: AutoStatus | null | undefined) 
 
 export function resolveAutoJobText(status: AutoStatus | null | undefined) {
   const jobProbe = getJobProbe(status);
-  const jobState = String(jobProbe.job_state || "idle");
+  const jobState = jobProbe.job_attention || jobProbe.job_state || "idle";
   const jobLabel = sanitizeUserText(jobProbe.job_label || jobProbe.job_action || "");
-  if (jobState === "running") {
-    return jobLabel ? `运行中 · ${jobLabel}` : "运行中";
-  }
-  if (jobState === "idle") return "空闲";
-  if (jobState === "success") return jobLabel ? `刚完成 · ${jobLabel}` : "刚完成";
-  if (jobState === "error") return jobLabel ? `出错 · ${jobLabel}` : "出错";
-  return jobLabel || jobState || "—";
+  const label = jobStateLabels[jobState] || "未知";
+  return jobLabel && jobState !== "idle" ? `${label} · ${jobLabel}` : label;
 }
 
-export function resolveAutoJobTone(status: AutoStatus | null | undefined) {
-  const jobState = String(getJobProbe(status).job_state || "idle");
-  if (jobState === "running") return "running";
-  if (jobState === "error") return "error";
-  if (jobState === "success") return "success";
-  return "idle";
-}
+const stepLabels = new Map([
+  ["pending", "待执行"], ["active", "准备中"], ["waiting", "执行中"], ["done", "已完成"],
+  ["skipped", "已跳过"], ["partial", "部分完成"], ["cancelled", "已取消"], ["error", "失败"],
+]);
 
 export function renderAutoPipeline(pipeline: AutoPipeline | null | undefined) {
   if (!autoDockPipeline) return;
   const steps = Array.isArray(pipeline?.steps) ? pipeline.steps : [];
+  const batch = !pipeline?.active && steps.some(s => s.status && s.status !== "pending")
+    && String(state.autoScheduler?.refresh_batch_key || "").match(/^\d{4}-(\d\d-\d\d)-(\d\d)$/);
+  const note = autoDockPanel?.querySelector(".auto-dock-pipeline-note");
+  if (note) note.textContent = batch ? `上次 · ${batch[1]} ${batch[2]}:00` : "整点串行执行";
   if (!steps.length) {
     autoDockPipeline.innerHTML = "";
     return;
@@ -129,11 +115,13 @@ export function renderAutoPipeline(pipeline: AutoPipeline | null | undefined) {
     .map((step, index) => {
       const label = escapeHtml(sanitizeUserText(step.label || step.action || "") || "");
       const rawStatus = String(step.status || "pending");
-      const status = ["pending", "running", "success", "error", "skipped", "waiting"].includes(rawStatus)
-        ? rawStatus
-        : "pending";
+      const status = stepLabels.has(rawStatus) ? rawStatus : "pending";
+      const current = status === "active" || status === "waiting";
       const stepIndex = Number.isFinite(step.index ?? NaN) ? Number(step.index) + 1 : index + 1;
-      return `<div class="auto-dock-step" data-status="${escapeHtml(status)}" data-index="${stepIndex}"><span class="auto-dock-step-label">${label}</span></div>`;
+      return `<div class="auto-dock-step" data-status="${status}" data-index="${stepIndex}"${current ? ' aria-current="step"' : ""}>
+        <span class="auto-dock-step-label">${label}</span>
+        ${pipeline?.active || batch ? `<span class="auto-dock-step-state">${stepLabels.get(status)}</span>` : ""}
+      </div>`;
     })
     .join("");
 }
@@ -142,7 +130,7 @@ export function updateAutoCollapsedMeta(status: AutoStatus | null | undefined) {
   if (!autoDockToggleMeta) return;
   const schedulerState = String(status?.state || "idle");
   if (schedulerState === "running") {
-    const countdown = formatAutoCountdown(getNextSlot(status)?.at_unix);
+    const countdown = formatAutoCountdown(status?.next_slot?.at_unix);
     autoDockToggleMeta.hidden = false;
     autoDockToggleMeta.textContent = countdown === "—" ? "…" : countdown;
     return;
@@ -157,7 +145,7 @@ export function renderAutoDock(status: AutoStatus) {
   const previous = state.autoScheduler;
   state.autoScheduler = status;
   if (status.logs) renderAutoLogs(status.logs);
-  if (state.autoDockOpen && previous && getNextSlot(previous)?.at_unix !== getNextSlot(status)?.at_unix) {
+  if (state.autoDockOpen && previous && previous.next_slot?.at_unix !== status.next_slot?.at_unix) {
     void fetchAutoSchedule();
   }
   if (status.server_now_unix) {
@@ -168,7 +156,7 @@ export function renderAutoDock(status: AutoStatus) {
   const stateLabel = sanitizeUserText(status.state_label || status.message || "尚未启动");
   const message = sanitizeUserText(status.message || "");
   const phase = sanitizeUserText(status.current_phase || "—");
-  const hint = sanitizeUserText(status.next_hint || getNextSlot(status)?.hint || "—");
+  const hint = sanitizeUserText(status.next_hint || status.next_slot?.hint || "—");
 
   if (autoDockStatus) {
     // 头部只保留短状态，长进度细节交给「调度 / 抽奖任务」行
@@ -187,12 +175,9 @@ export function renderAutoDock(status: AutoStatus) {
   const hero = document.querySelector(".auto-dock-hero");
   const pipeline = status.refresh_pipeline as AutoPipeline | null | undefined;
   const pipelineBlock = document.querySelector(".auto-dock-pipeline-block");
-  const countdownSec = getAutoCountdownSeconds(getNextSlot(status)?.at_unix);
-  const urgent = schedulerState === "running" && countdownSec !== null && countdownSec > 0 && countdownSec < 60;
   if (hero) {
     hero.toggleAttribute("hidden", schedulerState !== "running");
     hero.classList.toggle("is-live", schedulerState === "running");
-    hero.classList.toggle("is-urgent", urgent);
   }
   if (pipelineBlock) {
     pipelineBlock.classList.toggle("is-active", Boolean(pipeline?.active));
@@ -202,12 +187,12 @@ export function renderAutoDock(status: AutoStatus) {
     autoDockScheduler.dataset.tone = schedulerState === "fatal" ? "error" : schedulerState === "running" ? "running" : "idle";
   }
   if (autoDockJob) {
+    const probe = getJobProbe(status);
     autoDockJob.textContent = resolveAutoJobText(status);
-    autoDockJob.dataset.tone = resolveAutoJobTone(status);
+    autoDockJob.dataset.tone = jobTone(probe.job_attention || probe.job_state || "idle");
   }
-  tickAutoCountdown();
+  if (!document.hidden || schedulerState !== "running") tickAutoCountdown();
   renderAutoPipeline(pipeline);
-  updateAutoCollapsedMeta(status);
 
   const running = schedulerState === "running";
   const fatal = schedulerState === "fatal";
@@ -243,20 +228,21 @@ export function renderAutoDock(status: AutoStatus) {
 
 export function tickAutoCountdown() {
   const status = state.autoScheduler;
-  if (!autoDockCountdown) return;
-  const targetUnix = getNextSlot(status)?.at_unix;
+  updateAutoCollapsedMeta(status);
+  if (!autoDockCountdown || !state.autoDockOpen) return;
+  const targetUnix = status?.next_slot?.at_unix;
   autoDockCountdown.textContent = formatAutoCountdown(targetUnix);
   const countdownSec = getAutoCountdownSeconds(targetUnix);
   const running = String(status?.state || "") === "running";
   const urgent = running && countdownSec !== null && countdownSec > 0 && countdownSec < 60;
   autoDockCountdown.classList.toggle("is-urgent", urgent);
   document.querySelector(".auto-dock-hero")?.classList.toggle("is-urgent", urgent);
-  updateAutoCollapsedMeta(status);
 }
 
 let statusRequest: Promise<void> | null = null;
 
 export function ensureAutoPolling() {
+  if (document.hidden) return stopAutoPolling();
   if (state.sseHealthy && state.autoPollTimer) {
     window.clearInterval(state.autoPollTimer);
     state.autoPollTimer = null;
@@ -351,6 +337,17 @@ export async function stopAutoScheduler() {
 }
 
 export function bindAutoDock() {
+  document.addEventListener("visibilitychange", () => {
+    if (!state.autoDockOpen && state.autoScheduler?.state !== "running") return;
+    ensureAutoPolling();
+    if (document.hidden) return;
+    tickAutoCountdown();
+    const expired = getAutoCountdownSeconds(state.autoScheduler?.next_slot?.at_unix) === 0;
+    if (expired || !state.sseHealthy) {
+      fetchAutoStatus().catch(() => showToast("读取调度状态失败，请稍后再试", "warning"));
+    }
+  });
+
   autoDockStartBtn?.addEventListener("click", () => {
     const startBtn = autoDockStartBtn as HTMLButtonElement;
     startBtn.disabled = true;

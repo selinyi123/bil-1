@@ -449,35 +449,24 @@ class AutoScheduler:
         except Exception:
             logger.exception("发布 auto.snapshot 失败")
 
-    def _set_pipeline(self, *, active: bool, step_index: int = -1, waiting: bool = False) -> None:
-        steps = []
-        for i, item in enumerate(REFRESH_STEPS):
-            if not active or step_index < 0:
-                status = "pending"
-            elif i < step_index:
-                status = "done"
-            elif i == step_index:
-                status = "waiting" if waiting else "active"
-            else:
-                status = "pending"
-            steps.append({**item, "status": status, "index": i})
-        pipeline = {
-            "active": active,
-            "step_index": step_index,
-            "waiting": waiting,
-            "steps": steps,
-        }
+    def _set_pipeline(
+        self, *, active: bool, step_index: int = -1, waiting: bool = False, completed: list[str] | None = None
+    ) -> None:
+        pipeline = _idle_pipeline()
+        steps = pipeline["steps"]
+        for step, result in zip(steps, completed or []):
+            step["status"] = result
         with self._lock:
-            prev = self._status.refresh_pipeline
-            if (
-                prev
-                and prev.get("active") == pipeline["active"]
-                and prev.get("step_index") == pipeline["step_index"]
-                and prev.get("waiting") == pipeline["waiting"]
-            ):
+            if active and step_index >= 0:
+                pipeline.update(active=True, step_index=step_index, waiting=waiting)
+                if waiting:
+                    # 从提交切换到等待终态时保留前面步骤的实际结果。
+                    steps[:step_index] = self._status.refresh_pipeline["steps"][:step_index]
+                steps[step_index]["status"] = "waiting" if waiting else "active"
+            if self._status.refresh_pipeline == pipeline:
                 return
             self._status.refresh_pipeline = pipeline
-        self._schedule_auto_snapshot(force=False)
+        self._schedule_auto_snapshot()
 
     def _loop(self) -> None:
         try:
@@ -517,28 +506,38 @@ class AutoScheduler:
     def _run_refresh_batch(self, key: str) -> None:
         self._set_phase("刷新批次", f"开始刷新批次 {key}")
         self._log("info", f"刷新批次开始 {key}：一键更新 → 监控动态 → 刷新状态")
-        self._set_pipeline(active=True, step_index=0, waiting=False)
-        actions = ("refresh_all", "refresh_watch", "refresh_status")
+        completed: list[str] = []
         try:
-            for index, action in enumerate(actions):
+            for index, item in enumerate(REFRESH_STEPS):
                 if self._stop_event.is_set():
                     self._set_pipeline(active=False)
                     return
-                self._set_pipeline(active=True, step_index=index, waiting=False)
+                self._set_pipeline(active=True, step_index=index, completed=completed)
                 try:
-                    self._click_and_wait(action, pipeline_index=index)
+                    outcome = self._click_and_wait(item["action"], pipeline_index=index)
+                    if outcome.get("skipped"):
+                        completed.append("skipped")
+                    elif (outcome.get("job") or {}).get("attention") == "partial":
+                        completed.append("partial")
+                    else:
+                        completed.append("done")
                 except CollisionError:
                     raise
                 except Exception as exc:
                     if _is_hard_failure(exc):
                         raise
-                    self._log("warn", f"「{ACTION_LABELS.get(action, action)}」业务结束：{exc}，继续下一项")
+                    kind = getattr(exc, "error_kind", None)
+                    completed.append({"business_partial": "partial", "cancelled": "cancelled"}.get(kind, "error"))
+                    self._log("warn", f"「{item['label']}」业务结束：{exc}，继续下一项")
             self._done_refresh.add(key)
             with self._lock:
                 self._status.refresh_batch_key = key
-            self._log("info", f"刷新批次完成 {key}")
-            self._set_pipeline(active=False)
-            self._set_phase("等待下一刻度", "刷新批次已完成")
+            labels = {"skipped": "已跳过", "partial": "部分完成", "cancelled": "已取消", "error": "失败"}
+            issues = [f"{s['label']}{labels[r]}" for s, r in zip(REFRESH_STEPS, completed) if r in labels]
+            summary = "刷新批次已完成" if not issues else "刷新批次结束，" + "，".join(issues)
+            self._log("warn" if issues else "info", f"{key} {summary}")
+            self._set_pipeline(active=False, completed=completed)
+            self._set_phase("等待下一刻度", summary)
         except CollisionError as exc:
             # 已有写任务在跑（Web 或 CLI）：跳过本时间槽，下个槽照常，不停机。
             self._log("warn", f"刷新批次 {key} 撞车已跳过：{exc}")
@@ -556,7 +555,6 @@ class AutoScheduler:
             self._set_phase("等待下一刻度", f"刷新批次异常已跳过：{exc}")
 
     def _run_triple_slot(self, key: str) -> None:
-        self._set_pipeline(active=False)
         with self._lock:
             rotating = self._status.rotate_accounts
         rotate_to_uid = rotation_uid_for_slot(key, self._rotation_pool()) if rotating else None
@@ -606,7 +604,6 @@ class AutoScheduler:
 
     def _run_check_prize_slot(self, key: str) -> None:
         """整点 :30 的中奖深检。轮转序号与三连不同，见 check_prize_uid_for_slot。"""
-        self._set_pipeline(active=False)
         with self._lock:
             rotating = self._status.rotate_accounts
         rotate_to_uid = check_prize_uid_for_slot(key, self._rotation_pool()) if rotating else None
@@ -737,11 +734,7 @@ class AutoScheduler:
         return last
 
     def _resolve_error_kind(self, job_id: int, final: dict[str, Any]) -> str | None:
-        """尽力解析 job 终态的 error_kind：先看状态 dict，再回退 DB 行。
-
-        当前 JobStatus 尚未透出 error_kind，DB 行（get_job）是可靠来源；
-        未来若状态透出，优先取用，保持向后兼容。
-        """
+        """优先取终态的 error_kind，旧回执缺字段时回读数据库。"""
         kind = final.get("error_kind")
         if isinstance(kind, str) and kind:
             return kind
@@ -763,6 +756,7 @@ def _probe_job(job_runner: JobRunner) -> dict[str, Any]:
         "ok": True,
         "reachable": True,
         "job_state": state,
+        "job_attention": job.get("attention") or "",
         "job_id": job.get("id"),
         "job_action": str(job.get("action") or ""),
         "job_message": str(job.get("message") or ""),

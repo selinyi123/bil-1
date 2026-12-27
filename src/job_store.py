@@ -82,6 +82,24 @@ def has_unknown_outcome(result: dict[str, Any]) -> bool:
     return False
 
 
+def job_attention(state: str, result: dict[str, Any] | None) -> str:
+    """实时终态、单条回执与最近任务使用同一结果分类。"""
+    if state in {"idle", "running"}:
+        return ""
+    result = result if isinstance(result, dict) else {}
+    if has_unknown_outcome(result):
+        return "unknown"
+    if state == "interrupted":
+        return "interrupted"
+    if result.get("partial_failure"):
+        return "partial"
+    if state == "error":
+        return "error"
+    if any(result.get(key) for key in ("partial", "sources_failed", "ack_failed", "dm_incomplete", "delivery_unconfirmed")):
+        return "partial"
+    return ""
+
+
 def dumps_result_json(result: dict[str, Any] | None) -> str | None:
     if result is None:
         return None

@@ -18,7 +18,7 @@ from src.app_logging import get_logger, setup_logging
 from src.app_paths import __version__, ensure_user_dirs
 from src.bilibili_auth import resolve_effective_uid
 from src.bilibili_login import QR_IMAGE_PATH
-from src.job_store import has_unknown_outcome, list_recent_jobs
+from src.job_store import job_attention, list_recent_jobs
 from src.log_redact import redact_obj
 from src.llm_client import test_llm_connection
 from src.llm_settings import (
@@ -413,26 +413,11 @@ def api_current_job() -> dict[str, Any]:
     return _job_snapshot(None)
 
 
-def _job_attention(row: dict[str, Any]) -> str:
-    result = row["result"] if isinstance(row["result"], dict) else {}
-    if has_unknown_outcome(result):
-        return "unknown"
-    if row["state"] == "interrupted":
-        return "interrupted"
-    if result.get("partial_failure"):
-        return "partial"
-    if row["state"] == "error":
-        return "error"
-    if any(result.get(key) for key in ("partial", "sources_failed", "ack_failed", "dm_incomplete", "delivery_unconfirmed")):
-        return "partial"
-    return ""
-
-
 @app.get("/api/jobs/recent", tags=["stable"])
 def api_recent_jobs(limit: int = Query(30, ge=1, le=50)) -> dict[str, Any]:
     keys = ("id", "action", "label", "state", "source", "account_uid", "started_at", "finished_at")
     return {"jobs": redact_obj([
-        {**{k: row[k] for k in keys}, "attention": _job_attention(row)}
+        {**{k: row[k] for k in keys}, "attention": job_attention(row["state"], row["result"])}
         for row in list_recent_jobs(limit)
     ])}
 

@@ -7,6 +7,8 @@ export interface JobStatus {
   label?: string;
   source?: string;
   account_uid?: string | null;
+  attention?: string;
+  error_kind?: string | null;
   message?: string;
   progress_step?: number;
   progress_total?: number;
@@ -35,7 +37,7 @@ export interface AutoNextSlot {
 export interface AutoStatus {
   state?: string;
   next_slot?: AutoNextSlot | null;
-  server_now?: number | null;
+  server_now?: string | null;
   server_now_unix?: number | null;
   logs?: Array<Record<string, unknown>>;
   pipeline?: unknown;
