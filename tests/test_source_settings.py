@@ -19,6 +19,55 @@ from src.source_settings import (
 DYNAMIC_ID = "123456789012345678"
 
 
+@pytest.mark.parametrize("failure", ["locked", "encoding"])
+def test_unreadable_external_list_never_becomes_an_empty_replacement(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    from fastapi.testclient import TestClient
+    from web.app import app
+
+    path = isolated_home / "config" / "api_sources.txt"
+    original = b"https://old.invalid/kept.json\n" + (b"\xff" if failure == "encoding" else b"")
+    path.write_bytes(original)
+    if failure == "locked":
+        read = Path.read_text
+
+        def locked(file: Path, *args, **kwargs):
+            if file == path:
+                raise PermissionError("private-read-detail")
+            return read(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", locked)
+
+    client = TestClient(app)
+    view = client.get("/api/source-settings")
+    add = client.post("/api/source-settings/ds10", json={"source": "https://new.invalid/list.json"})
+    assert path.read_bytes() == original
+    for response in (view, add):
+        assert response.status_code == 500
+        assert response.json()["error"]["code"] == "INTERNAL"
+        assert "private-read-detail" not in response.text
+        assert "kept.json" not in response.text
+
+
+def test_source_change_does_not_discard_external_comments_or_depend_on_other_files(isolated_home: Path) -> None:
+    from fastapi.testclient import TestClient
+    from web.app import app
+
+    config = isolated_home / "config"
+    external = config / "api_sources.txt"
+    external.write_text("# saved for later\nhttps://old.invalid/data\n", encoding="utf-8-sig")
+    (config / "topic_tags.txt").write_bytes(b"\xff")
+    client = TestClient(app)
+    add = client.post("/api/source-settings/ds10", json={"source": "https://new.invalid/list.json"})
+    assert add.status_code == 200
+    assert add.json()["ds10"]["count"] == 2
+    remove = client.delete("/api/source-settings/ds10/" + add.json()["entry"]["id"])
+    assert remove.status_code == 200
+    assert remove.json()["ds10"]["count"] == 1
+    assert external.read_text(encoding="utf-8-sig").splitlines() == ["# saved for later", "https://old.invalid/data"]
+
+
 def test_ds8_typed_save_normalizes_links_and_deduplicates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BINGGO_HOME", str(tmp_path))
 

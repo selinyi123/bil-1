@@ -37,12 +37,13 @@ def _path(name: str) -> Path:
 
 def _read_lines(name: str) -> list[str]:
     path = _path(name)
-    if not path.exists():
-        return []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
         return []
+    except (OSError, UnicodeError):
+        # 只有文件不存在才表示空清单。读失败后继续增删会覆盖原来的来源。
+        raise OSError(f"无法读取 {name}，请检查文件权限及 UTF-8 编码") from None
     result: list[str] = []
     seen: set[str] = set()
     for raw in lines:
@@ -239,12 +240,12 @@ def list_ds10_entries() -> list[dict[str, str]]:
 def add_ds10_source(source: str) -> dict[str, str]:
     value = validate_external_source(source, web_safe_file=True)
     with _lock:
-        sources = get_ds10_sources()
-        if value not in sources:
-            if len(sources) >= _MAX_DS10_SOURCES:
+        lines = _read_lines(_DS10_FILE)
+        if value not in lines:
+            if sum(not s.startswith("#") for s in lines) >= _MAX_DS10_SOURCES:
                 raise ValueError(f"DS-10 最多允许 {_MAX_DS10_SOURCES} 个外部源")
-            sources.append(value)
-            _write_lines(_DS10_FILE, sources)
+            lines.append(value)
+            _write_lines(_DS10_FILE, lines)
     return {
         "id": external_source_id(value),
         "kind": urlsplit(value).scheme.lower(),
@@ -257,24 +258,24 @@ def remove_ds10_source(source_id: str) -> bool:
     if len(target) != 64 or any(ch not in "0123456789abcdef" for ch in target):
         return False
     with _lock:
-        sources = get_ds10_sources()
-        kept = [source for source in sources if external_source_id(source) != target]
-        if len(kept) == len(sources):
+        lines = _read_lines(_DS10_FILE)
+        kept = [line for line in lines if line.startswith("#") or external_source_id(line) != target]
+        if len(kept) == len(lines):
             return False
         _write_lines(_DS10_FILE, kept)
         return True
 
 
+def get_ds10_payload() -> dict:
+    entries = list_ds10_entries()
+    return {"entries": entries, "count": len(entries), "file_scope": "BINGGO_HOME"}
+
+
 def get_source_settings_payload() -> dict:
     ds8 = get_ds8_dynamic_ids()
     ds9 = get_ds9_tags()
-    ds10 = list_ds10_entries()
     return {
         "ds8": {"dynamic_ids": ds8, "count": len(ds8)},
         "ds9": {"tags": ds9, "count": len(ds9)},
-        "ds10": {
-            "entries": ds10,
-            "count": len(ds10),
-            "file_scope": "BINGGO_HOME",
-        },
+        "ds10": get_ds10_payload(),
     }

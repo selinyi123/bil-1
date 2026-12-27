@@ -16,6 +16,7 @@ from src.bilibili_auth import resolve_effective_uid
 from src.proxy_config import get_env_proxy_url, get_global_proxy_url
 from src.source_settings import (
     add_ds10_source,
+    get_ds10_payload,
     get_source_settings_payload,
     remove_ds10_source,
     set_ds8_dynamic_ids,
@@ -107,7 +108,10 @@ def _proxy_payload(uid: int) -> dict:
 
 @router.get("/api/source-settings", tags=["data-sources"])
 def api_source_settings() -> dict:
-    return {"ok": True, **get_source_settings_payload()}
+    try:
+        return {"ok": True, **get_source_settings_payload()}
+    except OSError as exc:
+        raise AppError(ErrorCode.INTERNAL, str(exc)) from exc
 
 
 @router.put("/api/source-settings/ds8", tags=["data-sources"])
@@ -134,21 +138,20 @@ def api_update_ds9(request: Ds9SettingsRequest) -> dict:
 def api_add_ds10(request: Ds10SourceRequest) -> dict:
     try:
         entry = add_ds10_source(request.source)
+        return {"ok": True, "entry": entry, "ds10": get_ds10_payload()}
     except (ValueError, OSError) as exc:
         code = ErrorCode.VALIDATION_ERROR if isinstance(exc, ValueError) else ErrorCode.INTERNAL
         raise AppError(code, str(exc) or "添加 DS-10 外部源失败") from exc
-    return {"ok": True, "entry": entry, "ds10": get_source_settings_payload()["ds10"]}
 
 
 @router.delete("/api/source-settings/ds10/{source_id}", tags=["data-sources"])
 def api_remove_ds10(source_id: str) -> dict:
     try:
-        removed = remove_ds10_source(source_id)
+        if not remove_ds10_source(source_id):
+            raise AppError(ErrorCode.NOT_FOUND, "DS-10 外部源不存在")
+        return {"ok": True, "ds10": get_ds10_payload()}
     except OSError as exc:
         raise AppError(ErrorCode.INTERNAL, f"删除 DS-10 外部源失败：{exc}") from exc
-    if not removed:
-        raise AppError(ErrorCode.NOT_FOUND, "DS-10 外部源不存在")
-    return {"ok": True, "ds10": get_source_settings_payload()["ds10"]}
 
 
 @router.get("/api/settings/proxy", tags=["settings"])
