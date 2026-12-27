@@ -1,6 +1,6 @@
 export type ConfigRecord = Record<string, unknown>;
 
-function isRecord(value: unknown): value is ConfigRecord {
+export function isRecord(value: unknown): value is ConfigRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 

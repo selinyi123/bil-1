@@ -709,6 +709,80 @@ test("a confirmation for one account cannot clear follows for a different accoun
   expect(submissions).toBe(0);
 });
 
+test("account overrides use independent forms and cleanup follows the saved partition", async ({ page, request }) => {
+  const url = "/api/settings/notify";
+  const shared = (await (await request.get(url)).json()).config;
+  await gotoOverview(page);
+  await page.locator('[data-section="settings"]').click();
+  const panel = page.locator("#extra-panel-notify");
+  const rules = panel.locator("#notify-keywords");
+  const local = panel.locator('[data-scope="account"]');
+  const restore = panel.locator("[data-reset-override]");
+  await expect(local).toContainText("999001");
+  await local.click();
+  await rules.fill("本账号测试");
+  await panel.locator('[data-extra-save="notify"]').click();
+  await expect(restore).toBeVisible();
+  expect((await (await request.get(url)).json()).config).toEqual(shared);
+  await panel.locator('[data-scope="shared"]').click();
+  await expect(rules).toHaveValue(shared.keywords.join("\n"));
+  const enhance = page.locator("#extra-panel-enhance");
+  await enhance.locator('[data-scope="account"]').click();
+  await enhance.locator("#enh-partition").check();
+  await enhance.locator("#enh-partition-name").fill("账号专属分区");
+  await enhance.locator('[data-extra-save="enhance"]').click();
+  await expect(page.locator("#cleanup-partition-name")).toHaveValue("账号专属分区");
+  await page.reload();
+  await page.locator('[data-section="settings"]').click();
+  await expect(local).toHaveAttribute("aria-pressed", "true");
+  await expect(rules).toHaveValue("本账号测试");
+  await restore.click();
+  await page.keyboard.press("Escape");
+  await expect(restore).toBeVisible();
+  await restore.click();
+  await page.locator("#app-confirm-yes").click();
+  await expect(rules).toHaveValue(shared.keywords.join("\n"));
+  await expect(restore).toBeHidden();
+  await enhance.locator("[data-reset-override]").click();
+  await page.locator("#app-confirm-yes").click();
+  await expect(page.locator("#cleanup-partition-name")).toHaveValue("抽奖临时关注");
+  expect((await (await request.get(url)).json()).has_override).toBe(false);
+});
+
+test("a delayed independent notify read cannot populate the next account", async ({ page }) => {
+  let uid = "101";
+  let release!: () => void;
+  const hold = new Promise<void>(done => { release = done; });
+  const started: string[] = [];
+  await page.route("**/api/account", r => r.fulfill({ json: { logged_in: true, mid: uid } }));
+  await page.route("**/api/settings/notify**", async route => {
+    const id = new URL(route.request().url()).searchParams.get("account_uid");
+    if (id) started.push(id);
+    if (id === "101") await hold;
+    return route.fulfill({ json: {
+      ok: true, account_uid: id || uid, has_override: true, config: { keywords: [id || "共享"] },
+    } });
+  });
+  await gotoOverview(page);
+  await expect.poll(() => started).toEqual(["101"]);
+  uid = "9007199254740993";
+  await page.locator("#sidebar-refresh-account").click();
+  await page.locator('[data-section="settings"]').click();
+  const panel = page.locator("#extra-panel-notify");
+  const keywords = panel.locator("#notify-keywords");
+  await expect(keywords).toHaveValue(uid);
+  const first = page.waitForResponse(r => r.url().endsWith("account_uid=101"));
+  release();
+  await first;
+  await page.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await expect(keywords).toHaveValue(uid);
+  await expect(panel.locator('[data-scope="account"]')).toContainText(uid);
+  await keywords.fill("草稿");
+  await panel.locator('[data-scope="shared"]').click();
+  await page.keyboard.press("Escape");
+  await expect(keywords).toHaveValue("草稿");
+});
+
 test("participation text drafts stay in their account and mode until saved", async ({ page }) => {
   let uid = "101";
   const writes: any[] = [];

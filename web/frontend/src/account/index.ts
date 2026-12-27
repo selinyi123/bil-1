@@ -372,6 +372,7 @@ export function renderAccountViews(account: Record<string, unknown>) {
   if (changed) {
     renderParticipateSettings(state.settings);
     resetProxyAccount();
+    window.dispatchEvent(new Event("binggo:account-changed"));
   }
   if (state.tripleFilterKey) renderTripleParticipateBar();
 }

@@ -11,7 +11,7 @@ import { showToast } from "../shell/toast";
 import { escapeHtml } from "../utils/text";
 import { setMutationEnabled } from "../utils/motion";
 import { loadWatchUsers } from "../watch/index";
-import { mergeConfig, parseAtUsers, resolveCleanupPartitionName, type ConfigRecord } from "./config";
+import { isRecord, mergeConfig, parseAtUsers, resolveCleanupPartitionName, type ConfigRecord } from "./config";
 
 type AppConfirmOptions = {
   eyebrow?: string;
@@ -29,7 +29,6 @@ type AppConfirmOptions = {
 const openAppConfirm = rawOpenAppConfirm as (options?: AppConfirmOptions) => Promise<boolean>;
 
 let lastEnhanceConfig: ConfigRecord | null = null;
-let lastNotifyConfig: ConfigRecord | null = null;
 
 function errText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -154,7 +153,7 @@ export async function renderAccountPool(): Promise<void> {
         const confirmed = await openAppConfirm({
           eyebrow: "账号池",
           title: `确认删除账号 UID ${uid}？`,
-          desc: "删除后该账号的 Cookie 与账号级网络配置会从本机移除；参与历史仍保留在数据库中。若删除当前账号，页面会立即切换到未登录状态。",
+          desc: "将移除该账号的登录凭据、代理、独立参与增强和通知配置。保留共享配置和参与历史。删除当前账号也会退出登录。",
           confirmLabel: "删除账号",
           danger: true,
         });
@@ -413,35 +412,6 @@ function fillNotifyForm(config: ConfigRecord): void {
   });
 }
 
-function setConfigLoadState(
-  wrap: HTMLDivElement,
-  saveBtn: HTMLButtonElement,
-  reloadBtn: HTMLButtonElement,
-  error: unknown | null,
-): void {
-  const errorEl = wrap.querySelector<HTMLElement>("[data-extra-load-error]");
-  if (error) {
-    saveBtn.disabled = true;
-    reloadBtn.hidden = false;
-    if (errorEl) {
-      errorEl.hidden = false;
-      errorEl.textContent = `配置加载失败：${errText(error)}。为防止覆盖本机已有配置，保存已禁用。`;
-    }
-  } else {
-    saveBtn.disabled = false;
-    reloadBtn.hidden = true;
-    if (errorEl) {
-      errorEl.hidden = true;
-      errorEl.textContent = "";
-    }
-  }
-}
-
-async function fetchConfig(api: string): Promise<ConfigRecord> {
-  const data = await fetchJSON<{ config: unknown }>(api, { timeoutMs: 10000 });
-  return (data.config ?? {}) as ConfigRecord;
-}
-
 // ---------------------------------------------------------------------------
 // 面板装配
 // ---------------------------------------------------------------------------
@@ -463,176 +433,212 @@ export async function mountExtraPanels(): Promise<void> {
   container.append(enhanceWrap, notifyWrap);
   document.getElementById("runtime-check")!.before(tools, logs);
 
-  bindEnhancePanel(enhanceWrap);
-  bindNotifyPanel(notifyWrap);
+  bindConfigPanel(enhanceWrap, "enhance");
+  bindConfigPanel(notifyWrap, "notify");
   bindToolsPanel(tools);
   bindLogsPanel(logs);
 }
 
-// ---------------------------------------------------------------------------
-// 参与增强面板绑定
-// ---------------------------------------------------------------------------
-
-function bindEnhancePanel(wrap: HTMLDivElement): void {
-  const textarea = wrap.querySelector<HTMLTextAreaElement>("[data-enhance-json] textarea")!;
-  const formSection = wrap.querySelector<HTMLElement>("[data-enhance-form]")!;
-  const jsonSection = wrap.querySelector<HTMLElement>("[data-enhance-json]")!;
-  const saveBtn = wrap.querySelector<HTMLButtonElement>("[data-extra-save='enhance']")!;
-  const reloadBtn = wrap.querySelector<HTMLButtonElement>("[data-extra-reload='enhance']")!;
-  let mode: "form" | "json" = "form";
-
-  const load = async () => {
-    saveBtn.disabled = true;
-    reloadBtn.disabled = true;
-    try {
-      const config = await fetchConfig("/api/settings/enhance");
-      lastEnhanceConfig = config;
-      textarea.value = JSON.stringify(config, null, 2);
-      fillEnhanceForm(config);
-      syncCleanupPartitionLabel();
-      setConfigLoadState(wrap, saveBtn, reloadBtn, null);
-    } catch (error) {
-      setConfigLoadState(wrap, saveBtn, reloadBtn, error);
-    } finally {
-      reloadBtn.disabled = false;
-    }
-  };
-
-  wrap.querySelectorAll<HTMLButtonElement>("[data-enhance-mode]").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      mode = tab.dataset.enhanceMode as "form" | "json";
-      wrap.querySelectorAll("[data-enhance-mode]").forEach((t) => t.classList.toggle("is-active", t === tab));
-      if (mode === "json") {
-        if (lastEnhanceConfig) {
-          textarea.value = JSON.stringify(mergeConfig(lastEnhanceConfig, readEnhanceForm()), null, 2);
-        }
-        formSection.hidden = true;
-        jsonSection.hidden = false;
-      } else {
-        try {
-          fillEnhanceForm(JSON.parse(textarea.value || "{}"));
-        } catch {
-          /* 保留当前表单值 */
-        }
-        jsonSection.hidden = true;
-        formSection.hidden = false;
-      }
-    });
-  });
-
-  saveBtn.addEventListener("click", () => {
-    void withBusy(saveBtn, async () => {
-      if (!lastEnhanceConfig) {
-        showToast("参与增强配置尚未成功加载", "error", "请先重新加载，避免覆盖已有配置");
-        return;
-      }
-      try {
-        const payload = mode === "form"
-          ? mergeConfig(lastEnhanceConfig, readEnhanceForm())
-          : JSON.parse(textarea.value || "{}");
-        const response = await fetchJSON<{ config?: ConfigRecord }>("/api/settings/enhance", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        lastEnhanceConfig = (response.config ?? payload) as ConfigRecord;
-        textarea.value = JSON.stringify(lastEnhanceConfig, null, 2);
-        fillEnhanceForm(lastEnhanceConfig);
-        syncCleanupPartitionLabel();
-        showToast("参与增强配置已保存", "success");
-      } catch (error) {
-        showToast(errText(error), "error");
-      }
-    });
-  });
-
-  reloadBtn.addEventListener("click", () => {
-    void withBusy(reloadBtn, load);
-  });
-
-  void load();
+interface ConfigResponse {
+  config: ConfigRecord;
+  account_uid?: string | null;
+  has_override?: boolean;
 }
 
-// ---------------------------------------------------------------------------
-// 通知面板绑定
-// ---------------------------------------------------------------------------
+function bindConfigPanel(wrap: HTMLDivElement, kind: "enhance" | "notify"): void {
+  const label = kind === "enhance" ? "参与增强" : "通知";
+  const read = kind === "enhance" ? readEnhanceForm : readNotifyForm;
+  const fill = kind === "enhance" ? fillEnhanceForm : fillNotifyForm;
+  const api = "/api/settings/" + kind;
+  const form = wrap.querySelector<HTMLElement>(`[data-${kind}-form]`)!;
+  const json = wrap.querySelector<HTMLElement>(`[data-${kind}-json]`)!;
+  const textarea = json.querySelector("textarea")!;
+  const modes = wrap.querySelectorAll<HTMLButtonElement>(`[data-${kind}-mode]`);
+  const save = wrap.querySelector<HTMLButtonElement>("[data-extra-save]")!;
+  const retry = wrap.querySelector<HTMLButtonElement>("[data-extra-reload]")!;
+  const error = wrap.querySelector<HTMLElement>("[data-extra-load-error]")!;
+  const scope = document.createElement("div");
+  scope.className = "config-scope";
+  scope.innerHTML = `
+    <div role="group" aria-label="${label}编辑范围">
+      <button type="button" class="extra-mode-tab" data-scope="shared">共享设置</button>
+      <button type="button" class="extra-mode-tab" data-scope="account" hidden></button>
+      <button type="button" class="btn btn-ghost btn-compact btn-pill" data-reset-override hidden>恢复共享</button>
+    </div>
+    <p class="caption" role="status"></p>`;
+  wrap.querySelector(".extra-mode-tabs")!.before(scope);
+  const shared = scope.querySelector<HTMLButtonElement>('[data-scope="shared"]')!;
+  const local = scope.querySelector<HTMLButtonElement>('[data-scope="account"]')!;
+  const reset = scope.querySelector<HTMLButtonElement>("[data-reset-override]")!;
+  const note = scope.querySelector("p")!;
+  save.dataset.settingsAction = reset.dataset.settingsAction = kind;
+  let uid = "";
+  let editingAccount = false;
+  let hasOverride = false;
+  let base: ConfigRecord | null = null;
+  let dirty = false;
+  let generation = 0;
 
-function bindNotifyPanel(wrap: HTMLDivElement): void {
-  const textarea = wrap.querySelector<HTMLTextAreaElement>("[data-notify-json] textarea")!;
-  const formSection = wrap.querySelector<HTMLElement>("[data-notify-form]")!;
-  const jsonSection = wrap.querySelector<HTMLElement>("[data-notify-json]")!;
-  const saveBtn = wrap.querySelector<HTMLButtonElement>("[data-extra-save='notify']")!;
-  const reloadBtn = wrap.querySelector<HTMLButtonElement>("[data-extra-reload='notify']")!;
-  let mode: "form" | "json" = "form";
+  function url() {
+    return editingAccount ? api + "?account_uid=" + encodeURIComponent(uid) : api;
+  }
 
-  const load = async () => {
-    saveBtn.disabled = true;
-    reloadBtn.disabled = true;
+  function controls(busy: boolean) {
+    wrap.setAttribute("aria-busy", String(busy));
+    shared.disabled = local.disabled = retry.disabled = busy;
+    local.hidden = !uid;
+    local.textContent = "仅 UID " + uid;
+    shared.setAttribute("aria-pressed", String(!editingAccount));
+    local.setAttribute("aria-pressed", String(editingAccount));
+    reset.hidden = !editingAccount || !hasOverride;
+    setMutationEnabled(reset, !busy && !reset.hidden);
+    setMutationEnabled(save, !busy && Boolean(base));
+    save.textContent = editingAccount ? "保存到当前账号" : "保存共享设置";
+    for (const control of wrap.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) {
+      control.disabled = busy || !base;
+    }
+    modes.forEach(button => { button.disabled = busy || !base; });
+    note.textContent = editingAccount
+      ? hasOverride ? "此账号已独立配置。共享设置的更改不会影响它。"
+        : "保存后仅此账号使用这份设置。新配置从默认值开始，凭据需单独填写。"
+      : hasOverride ? "当前账号正在使用独立设置。这里的更改只影响仍在共享的账号。"
+        : "更改会应用到所有使用共享设置的账号。";
+  }
+
+  function apply(data: ConfigResponse) {
+    if (!isRecord(data?.config) || (editingAccount && data.account_uid !== uid)) throw new Error("设置与当前账号不匹配");
+    hasOverride = Boolean(data.has_override);
+    fill(data.config);
+    base = data.config;
+    textarea.value = JSON.stringify(base, null, 2);
+    dirty = false;
+    if (kind === "enhance" && editingAccount === hasOverride) {
+      lastEnhanceConfig = base;
+      syncCleanupPartitionLabel();
+    }
+  }
+
+  async function load(account: boolean, useEffective = false): Promise<void> {
+    const seq = ++generation;
+    editingAccount = account;
+    base = null;
+    dirty = false;
+    textarea.value = "";
+    fill({ keywords: [] });
+    error.hidden = retry.hidden = true;
+    controls(true);
     try {
-      const config = await fetchConfig("/api/settings/notify");
-      lastNotifyConfig = config;
-      textarea.value = JSON.stringify(config, null, 2);
-      fillNotifyForm(config);
-      setConfigLoadState(wrap, saveBtn, reloadBtn, null);
-    } catch (error) {
-      setConfigLoadState(wrap, saveBtn, reloadBtn, error);
+      const data = await fetchJSON<ConfigResponse>(url(), { timeoutMs: 10000 });
+      if (seq !== generation) return;
+      if (useEffective && uid && data.account_uid === uid && data.has_override) {
+        hasOverride = true;
+        return load(true);
+      }
+      apply(data);
+    } catch (e) {
+      if (seq !== generation) return;
+      error.hidden = retry.hidden = false;
+      error.textContent = `配置加载失败，保存已禁用。${errText(e)}`;
     } finally {
-      reloadBtn.disabled = false;
+      if (seq === generation) controls(false);
+    }
+  }
+
+  function onAccountChange() {
+    const next = state.account?.logged_in ? String(state.account?.mid ?? "") : "";
+    if (generation && next === uid) return;
+    uid = next;
+    hasOverride = false;
+    if (kind === "enhance") {
+      lastEnhanceConfig = null;
+      syncCleanupPartitionLabel();
+    }
+    void load(false, true);
+  }
+
+  async function switchScope(account: boolean) {
+    if (account === editingAccount) return;
+    const seq = generation;
+    if (dirty && !await openAppConfirm({
+      title: "放弃未保存的修改？", desc: "切换编辑范围会重新读取对应的配置。", confirmLabel: "放弃并切换",
+    })) return;
+    if (seq === generation) await load(account);
+  }
+
+  shared.onclick = () => void switchScope(false);
+  local.onclick = () => void switchScope(true);
+  retry.onclick = () => void load(editingAccount);
+  wrap.addEventListener("input", () => { dirty = true; });
+  window.addEventListener("binggo:account-changed", onAccountChange);
+  controls(true);
+  if (state.account) onAccountChange();
+
+  function payload(): ConfigRecord {
+    if (json.hidden) return mergeConfig(base, read());
+    const parsed: unknown = JSON.parse(textarea.value);
+    if (!isRecord(parsed)) throw new Error("配置应为 JSON 对象");
+    return parsed;
+  }
+
+  modes.forEach(tab => tab.onclick = () => {
+    const advanced = tab.getAttribute(`data-${kind}-mode`) === "json";
+    if (advanced === !json.hidden) return;
+    try {
+      const values = payload();
+      if (advanced) textarea.value = JSON.stringify(values, null, 2);
+      else {
+        fill(values);
+        base = values;
+      }
+      form.hidden = advanced;
+      json.hidden = !advanced;
+      modes.forEach(t => t.classList.toggle("is-active", t === tab));
+    } catch {
+      showToast("请检查配置格式，修改仍在当前编辑区", "error");
+    }
+  });
+
+  save.onclick = async () => {
+    if (!base) return;
+    const seq = generation;
+    controls(true);
+    try {
+      const result = await fetchJSON<ConfigResponse>(url(), {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload()),
+      });
+      if (seq !== generation) return;
+      apply(result);
+      showToast(`${editingAccount ? "UID " + uid : "共享"} · ${label}配置已保存`, "success");
+    } catch (e) {
+      if (seq === generation) showToast(e instanceof SyntaxError ? "请检查 JSON 格式" : errText(e), "error");
+    } finally {
+      if (seq === generation) controls(false);
     }
   };
 
-  wrap.querySelectorAll<HTMLButtonElement>("[data-notify-mode]").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      mode = tab.dataset.notifyMode as "form" | "json";
-      wrap.querySelectorAll("[data-notify-mode]").forEach((t) => t.classList.toggle("is-active", t === tab));
-      if (mode === "json") {
-        if (lastNotifyConfig) {
-          textarea.value = JSON.stringify(mergeConfig(lastNotifyConfig, readNotifyForm()), null, 2);
-        }
-        formSection.hidden = true;
-        jsonSection.hidden = false;
-      } else {
-        try {
-          fillNotifyForm(JSON.parse(textarea.value || "{}"));
-        } catch {
-          /* 保留当前表单值 */
-        }
-        jsonSection.hidden = true;
-        formSection.hidden = false;
+  reset.onclick = async () => {
+    const seq = generation;
+    if (!editingAccount || !hasOverride || !await openAppConfirm({
+      title: `恢复使用共享${label}设置？`, danger: true, confirmLabel: "移除独立配置",
+      desc: `将删除 UID ${uid} 的独立${label}配置${kind === "notify" ? "和其中的通知凭据" : ""}，丢弃未保存修改。下次任务使用共享设置。`,
+    }) || seq !== generation) return;
+    controls(true);
+    try {
+      await fetchJSON(url(), { method: "DELETE" });
+      if (seq !== generation) return;
+      hasOverride = false;
+      if (kind === "enhance") {
+        lastEnhanceConfig = null;
+        syncCleanupPartitionLabel();
       }
-    });
-  });
-
-  saveBtn.addEventListener("click", () => {
-    void withBusy(saveBtn, async () => {
-      if (!lastNotifyConfig) {
-        showToast("通知配置尚未成功加载", "error", "请先重新加载，避免覆盖已有密钥");
-        return;
+      await load(false);
+    } catch (e) {
+      if (seq === generation) {
+        showToast(errText(e), "error");
+        controls(false);
       }
-      try {
-        const payload = mode === "form"
-          ? mergeConfig(lastNotifyConfig, readNotifyForm())
-          : JSON.parse(textarea.value || "{}");
-        const response = await fetchJSON<{ config?: ConfigRecord }>("/api/settings/notify", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        lastNotifyConfig = (response.config ?? payload) as ConfigRecord;
-        textarea.value = JSON.stringify(lastNotifyConfig, null, 2);
-        fillNotifyForm(lastNotifyConfig);
-        showToast("通知配置已保存", "success");
-      } catch (error) {
-        showToast(errText(error), "error");
-      }
-    });
-  });
-
-  reloadBtn.addEventListener("click", () => {
-    void withBusy(reloadBtn, load);
-  });
-
-  void load();
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -683,7 +689,10 @@ function buildToolsPanel(): HTMLDivElement {
 
 function syncCleanupPartitionLabel(): void {
   const input = document.getElementById("cleanup-partition-name") as HTMLInputElement | null;
-  if (input) input.value = resolveCleanupPartitionName(lastEnhanceConfig);
+  if (input) input.value = lastEnhanceConfig ? resolveCleanupPartitionName(lastEnhanceConfig) : "请先读取参与增强配置";
+  document.querySelectorAll<HTMLButtonElement>('[data-extra-tool^="clear_"]').forEach(button => {
+    setMutationEnabled(button, Boolean(lastEnhanceConfig));
+  });
 }
 
 function readCleanupParams(dryRun: boolean): Record<string, unknown> {
@@ -705,6 +714,7 @@ function readCleanupParams(dryRun: boolean): Record<string, unknown> {
     max_days: maxDays,
     delete_dynamic: removePosts,
     white_list: whitelistParts.join(","),
+    expected_partition: resolveCleanupPartitionName(lastEnhanceConfig),
   };
 }
 
