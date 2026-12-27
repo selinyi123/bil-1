@@ -47,6 +47,14 @@ export function setButtonLoading(button: HTMLButtonElement | null, loading: bool
   }
 }
 
+/** 只在任务结束时恢复本来可用的按钮，保留配置缺失或读取失败等限制。 */
+export function setMutationEnabled(button: HTMLButtonElement, enabled: boolean) {
+  const running = document.body.classList.contains("job-running");
+  button.disabled = !enabled || running;
+  if (enabled && running) button.dataset.jobLocked = "true";
+  else delete button.dataset.jobLocked;
+}
+
 export function clearActionButtonLoading() {
   document.querySelectorAll<HTMLButtonElement>("[data-action].is-loading, .triple-participate-btn.is-loading").forEach((btn) => {
     setButtonLoading(btn, false);

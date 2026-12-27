@@ -276,6 +276,30 @@ test("a delayed job receipt cannot undo a terminal event or overwrite a settings
   await expect(page.locator("#llm-model-name-input")).toHaveValue("我的未保存修改");
 });
 
+test("prize checks and cleanup release their own button after a running receipt", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, "EventSource", { value: undefined }));
+  let job = { id: 2950, state: "running", action: "check_prize" };
+  await page.route("**/api/jobs", r => {
+    job = { ...job, id: job.id + 1, action: r.request().postDataJSON().action };
+    return r.fulfill({ json: { ok: true, job } });
+  });
+  await page.route(/\/api\/jobs\/295\d$/, r => r.fulfill({
+    json: { ...job, state: "success", message: "完成 " + job.id },
+  }));
+  await gotoOverview(page);
+  await expect(page.locator("#sidebar-account-card")).toContainText("999001");
+  await page.locator("#check-prize-push").uncheck();
+  for (const [index, tool] of ["check_prize", "clear_dry", "check_prize"].entries()) {
+    const button = page.locator(`[data-extra-tool="${tool}"]`);
+    await button.click();
+    await expect(page.locator("#job-message")).toContainText("完成 " + (2951 + index));
+    await expect(button).toBeEnabled();
+  }
+  await page.route("**/api/jobs", r => r.abort());
+  await page.locator('[data-extra-tool="check_prize"]').click();
+  await expect(page.locator(".toast").last()).toContainText("请先核实");
+});
+
 test("a lost participation start response never offers to replay a write", async ({ page }) => {
   let starts = 0;
   await page.route("**/api/jobs", r => { starts++; return r.abort(); });
@@ -401,7 +425,10 @@ test("tablet activities and narrow source controls stay within their cards", asy
     Array.from(document.querySelectorAll(".view-section.active :is(.panel,.source-row,.table-wrap,.managed-source-card,.watch-layout)"))
       .filter(n => n.clientWidth && n.scrollWidth > n.clientWidth + 1)
       .map(n => n.className + " +" + (n.scrollWidth - n.clientWidth)));
-  expect.soft(await overflow()).toEqual([]);
+  for (const width of [1191, 1190, 1024]) {
+    await page.setViewportSize({ width, height: 768 });
+    expect.soft(await overflow(), `overview at ${width}px`).toEqual([]);
+  }
   await openActivities(page);
   await expect(page.locator('[data-action="participate"]:visible').first()).toBeVisible();
   expect.soft(await overflow()).toEqual([]);

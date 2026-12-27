@@ -2315,6 +2315,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
 .project-showcase-side {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 14px;
   padding: 22px 22px 20px;
@@ -2324,6 +2325,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
 .project-meta {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 10px;
   padding: 14px 14px 12px;
@@ -2716,16 +2718,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   box-shadow: var(--shadow-sm);
 }
 
-.project-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 20px;
-}
-
 .project-meta-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
   font-size: 14px;
 }
 

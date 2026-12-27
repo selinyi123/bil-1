@@ -1,5 +1,6 @@
 import { fetchJSON } from "../api/client";
 import { state } from "../state";
+import { setMutationEnabled } from "../utils/motion";
 
 interface ProxySettingsPayload {
   ok?: boolean;
@@ -96,12 +97,9 @@ function moveExistingSettings(section: HTMLElement): void {
 
 function proxyControls(panel: HTMLElement, editable: boolean, configured = false) {
   panel.querySelector<HTMLInputElement>("[data-proxy-input]")!.disabled = !editable;
-  const running = document.body.classList.contains("job-running");
   for (const button of panel.querySelectorAll<HTMLButtonElement>("[data-settings-action]")) {
     const enabled = editable && (configured || button.dataset.settingsAction === "save-proxy");
-    button.disabled = !enabled || running;
-    if (enabled && running) button.dataset.jobLocked = "true";
-    else delete button.dataset.jobLocked;
+    setMutationEnabled(button, enabled);
   }
 }
 

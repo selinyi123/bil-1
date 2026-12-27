@@ -1032,7 +1032,7 @@ export function calcJobProgressPercent(job: JobStatus) {
 }
 
 export function setButtonsDisabled(disabled: boolean) {
-  document.querySelectorAll("[data-action], [data-extra-tool], [data-source-setting-action], [data-settings-action]").forEach((button) => {
+  document.querySelectorAll("[data-action], [data-extra-tool], [data-source-setting-action], [data-settings-action], [data-job-locked]").forEach((button) => {
     const el = button as HTMLElement & { disabled: boolean };
     if (disabled && !el.disabled) el.dataset.jobLocked = "true";
     if (disabled) el.disabled = true;

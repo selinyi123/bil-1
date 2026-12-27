@@ -9,6 +9,7 @@ import { startJob } from "../jobs/index";
 import { openAppConfirm as rawOpenAppConfirm } from "../shell/confirm";
 import { showToast } from "../shell/toast";
 import { escapeHtml } from "../utils/text";
+import { setMutationEnabled } from "../utils/motion";
 import { loadWatchUsers } from "../watch/index";
 import { mergeConfig, parseAtUsers, resolveCleanupPartitionName, type ConfigRecord } from "./config";
 
@@ -51,9 +52,11 @@ async function withBusy<T>(
   btn.disabled = true;
   try {
     return await fn();
+  } catch (error) {
+    showToast(errText(error), "error");
   } finally {
-    // 任务运行中保持全局锁定，不恢复危险按钮；日志按钮例外。
-    btn.disabled = allowDuringJob ? false : document.body.classList.contains("job-running");
+    if (allowDuringJob) btn.disabled = false;
+    else setMutationEnabled(btn, true);
   }
 }
 
