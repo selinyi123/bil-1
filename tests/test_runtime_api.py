@@ -9,6 +9,21 @@ from web.app import app
 client = TestClient(app)
 
 
+def test_runtime_reports_bad_encoding_without_hiding_other_settings(isolated_home, monkeypatch):
+    from src.llm_settings import get_llm_settings_public
+
+    monkeypatch.delenv("BILI_COOKIE", raising=False)
+    for name in ("cookies.txt", "llm.env"):
+        (isolated_home / "config" / name).write_bytes(b"do-not-echo\xff")
+    response = client.get("/api/runtime")
+    assert response.status_code == 200
+    assert "do-not-echo" not in response.text
+    assert {"cookie_unreadable", "llm_env_unreadable"} <= {f["code"] for f in response.json()["findings"]}
+    assert client.get("/api/account").json()["logged_in"] is False
+    assert get_llm_settings_public()["configured"] is False
+    assert client.get("/api/settings?include_setup=false").status_code == 200
+
+
 def test_runtime_api_ok() -> None:
     from src.app_paths import __version__
 

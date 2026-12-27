@@ -43,6 +43,11 @@ def harden_file_permissions(path: Path) -> bool:
 
 
 def write_text_secret(path: Path, text: str, *, encoding: str = "utf-8") -> None:
+    # 保留文本流写入时的平台换行，回滚文件时直接还原原始字节。
+    write_bytes_secret(path, text.replace("\n", os.linesep).encode(encoding))
+
+
+def write_bytes_secret(path: Path, content: bytes) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
@@ -51,10 +56,10 @@ def write_text_secret(path: Path, text: str, *, encoding: str = "utf-8") -> None
     else:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w", encoding=encoding) as stream:
+        with os.fdopen(fd, "wb") as stream:
             if not private_permissions(tmp):
                 raise PermissionError(f"无法确认 {target.name} 仅当前用户可读写，未保存")
-            stream.write(text)
+            stream.write(content)
         # Windows 上并发替换同一个文件可能返回 ERROR_ACCESS_DENIED。
         with _replace_lock:
             tmp.replace(target)

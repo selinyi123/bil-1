@@ -65,11 +65,9 @@ def _load_cookie_string() -> str | None:
     env = os.environ.get("BILI_COOKIE", "").strip()
     if env:
         return env
-    path = app_paths.cookie_file()
-    if path.exists():
-        text = path.read_text(encoding="utf-8").strip()
-        return text or None
-    return None
+    from src.account_pool import read_cookie_file
+
+    return read_cookie_file(app_paths.cookie_file())
 
 
 def _load_csrf_token() -> str | None:

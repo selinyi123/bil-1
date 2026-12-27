@@ -178,15 +178,9 @@ def has_login_cookie() -> bool:
     if os.environ.get("BILI_COOKIE", "").strip():
         return True
     from src import app_paths
+    from src.account_pool import read_cookie_file
 
-    path = app_paths.cookie_file()
-    if not path.exists():
-        return False
-    try:
-        text = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return False
-    return bool(text) and "SESSDATA" in text
+    return "SESSDATA" in (read_cookie_file(app_paths.cookie_file()) or "")
 
 
 def get_account_profile(uid: int | None = None) -> dict[str, Any]:

@@ -4,25 +4,23 @@
 - `accounts/{uid}.txt`  每个账号的 cookie 文本（secure 写入）
 - `accounts/active`     当前活跃账号 uid（纯数字或空）
 
-约定：**活跃账号始终镜像到 `config/cookies.txt`**，因此现有读取点
-（`bilibili_auth` / `bilibili_client` / `account_service`）零改动；
-切号 = 把目标账号 cookie 物化到 cookies.txt + 更新 active 文件。
+约定：**活跃账号始终镜像到 `config/cookies.txt`**。
+切号先核对账号，再更新 cookies.txt 和 active 文件。
 """
 from __future__ import annotations
 
 import json
 import os
-import re
 import threading
 from pathlib import Path
 
 from src import app_paths
+from src.account_context import parse_cookie_uid
 from src.app_logging import get_logger
-from src.secure_files import write_text_secret
+from src.secure_files import write_bytes_secret, write_text_secret
 
 logger = get_logger("account_pool")
 
-_UID_RE = re.compile(r"DedeUserID=(\d+)")
 _lock = threading.RLock()
 
 
@@ -38,13 +36,11 @@ def _cookie_path() -> Path:
     return app_paths.cookie_file()
 
 
-def _uid_from_cookie(cookie_str: str) -> int | None:
-    match = _UID_RE.search(cookie_str or "")
-    if not match:
-        return None
+def read_cookie_file(path: Path) -> str | None:
+    """凭据无法完整解码时停用，不能把替换字符写回或发给平台。"""
     try:
-        return int(match.group(1))
-    except (TypeError, ValueError):
+        return path.read_text(encoding="utf-8-sig").strip() or None
+    except (OSError, UnicodeError):
         return None
 
 
@@ -85,8 +81,8 @@ def ensure_legacy_account() -> int | None:
             return None
         if list_accounts():
             return None
-        cookie_text = _cookie_path().read_text(encoding="utf-8", errors="replace").strip() if _cookie_path().exists() else ""
-        uid = _uid_from_cookie(cookie_text)
+        cookie_text = read_cookie_file(_cookie_path()) or ""
+        uid = parse_cookie_uid(cookie_text)
         if uid is not None and not accounts_dir_has(uid):
             return register_login_cookie(cookie_text)
         return None
@@ -105,12 +101,7 @@ def read_account_cookie(uid: int) -> str | None:
     """
     path = _accounts_dir() / f"{int(uid)}.txt"
     with _lock:
-        if not path.exists():
-            return None
-        try:
-            return path.read_text(encoding="utf-8", errors="replace").strip() or None
-        except OSError:
-            return None
+        return read_cookie_file(path)
 
 
 def _read_active_uid_locked() -> int | None:
@@ -119,7 +110,7 @@ def _read_active_uid_locked() -> int | None:
         return None
     try:
         text = path.read_text(encoding="utf-8").strip()
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     if not text:
         return None
@@ -151,17 +142,37 @@ def get_active_uid() -> int | None:
 
 def _write_active_locked(uid: int) -> None:
     _ensure_dir()
-    _active_path().write_text(str(uid), encoding="utf-8")
+    write_text_secret(_active_path(), str(uid))
 
 
-def _materialize_cookie(cookie_str: str) -> None:
-    """把 cookie 文本镜像到 config/cookies.txt（活跃账号）。"""
-    _cookie_path().parent.mkdir(parents=True, exist_ok=True)
-    write_text_secret(_cookie_path(), cookie_str)
+def _activate_locked(uid: int, cookie: str) -> bool:
+    path = _cookie_path()
+    try:
+        previous = path.read_bytes()
+    except FileNotFoundError:
+        previous = None
+    except OSError:
+        return False
+    try:
+        write_text_secret(path, cookie)
+    except OSError:
+        return False
+    try:
+        _write_active_locked(uid)
+    except OSError:
+        try:
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_bytes_secret(path, previous)
+        except OSError:
+            logger.error("无法恢复登录文件，请检查本机文件权限后重新登录")
+        return False
+    return True
 
 
 def set_active(uid: int) -> bool:
-    """切换活跃账号：账号不存在返回 False。
+    """切换活跃账号。账号不存在、身份不符或无法安全写入时返回 False。
 
     `BILI_COOKIE` 环境变量生效时拒绝切换（env 显式覆盖身份，避免 UI 显示与
     实际请求身份再次分裂），返回 False 并记录警告。
@@ -177,31 +188,10 @@ def set_active(uid: int) -> bool:
                 uid,
             )
             return False
-        account_path = _accounts_dir() / f"{int(uid)}.txt"
-        if not account_path.exists():
+        cookie_str = read_account_cookie(uid)
+        if not cookie_str or parse_cookie_uid(cookie_str) != int(uid):
             return False
-        cookie_str = account_path.read_text(encoding="utf-8", errors="replace").strip()
-        if not cookie_str:
-            return False
-        old_cookie = (
-            _cookie_path().read_text(encoding="utf-8", errors="replace").strip()
-            if _cookie_path().exists()
-            else None
-        )
-        try:
-            _materialize_cookie(cookie_str)
-            _write_active_locked(int(uid))
-        except OSError:
-            # 回滚：恢复旧 cookie（尽力而为），保持 cookies.txt 与 active 一致
-            try:
-                if old_cookie:
-                    _materialize_cookie(old_cookie)
-                else:
-                    _cookie_path().unlink(missing_ok=True)
-            except OSError:
-                pass
-            return False
-        return True
+        return _activate_locked(int(uid), cookie_str)
 
 
 def register_login_cookie(cookie_str: str) -> int | None:
@@ -213,7 +203,7 @@ def register_login_cookie(cookie_str: str) -> int | None:
     与 set_active 相同的原子性加固：active 写失败时回滚 cookies.txt。
     """
     cookie_str = (cookie_str or "").strip()
-    uid = _uid_from_cookie(cookie_str)
+    uid = parse_cookie_uid(cookie_str)
     if uid is None:
         return None
     env_override = bool(os.environ.get("BILI_COOKIE", "").strip())
@@ -227,24 +217,7 @@ def register_login_cookie(cookie_str: str) -> int | None:
                 uid,
             )
             return uid
-        old_cookie = (
-            _cookie_path().read_text(encoding="utf-8", errors="replace").strip()
-            if _cookie_path().exists()
-            else None
-        )
-        try:
-            _materialize_cookie(cookie_str)
-            _write_active_locked(uid)
-        except OSError:
-            try:
-                if old_cookie:
-                    _materialize_cookie(old_cookie)
-                else:
-                    _cookie_path().unlink(missing_ok=True)
-            except OSError:
-                pass
-            return None
-        return uid
+        return uid if _activate_locked(uid, cookie_str) else None
 
 
 def remove_account(uid: int) -> bool:

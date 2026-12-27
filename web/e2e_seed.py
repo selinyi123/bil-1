@@ -75,6 +75,7 @@ def seed_activities() -> int:
 def write_llm_env(config_dir: Path, *, ready: bool = True) -> None:
     """写入与 src.llm_settings 指纹算法一致的 llm.env。"""
     from src.llm_settings import _config_fingerprint
+    from src.secure_files import write_text_secret
 
     config_dir.mkdir(parents=True, exist_ok=True)
     api_key = "e2e-test-key-not-real"
@@ -86,7 +87,8 @@ def write_llm_env(config_dir: Path, *, ready: bool = True) -> None:
     else:
         fp = ""
         passed = "false"
-    (config_dir / "llm.env").write_text(
+    write_text_secret(
+        config_dir / "llm.env",
         "\n".join(
             [
                 f"LLM_API_KEY={api_key}",

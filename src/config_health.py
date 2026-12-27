@@ -45,9 +45,12 @@ class HealthReport:
 
 def run_config_health_checks() -> HealthReport:
     from src import app_paths
+    from src.account_context import parse_cookie_uid
+    from src.account_pool import read_cookie_file
 
     findings: list[HealthFinding] = []
     cookie_path = app_paths.cookie_file()
+    accounts_dir = app_paths.accounts_dir()
     llm_path = app_paths.llm_env_file()
 
     if os.environ.get("BILI_COOKIE", "").strip():
@@ -79,16 +82,23 @@ def run_config_health_checks() -> HealthReport:
                     path=str(path),
                 )
             )
+        if path.parent == accounts_dir and path.suffix == ".txt" and path.stem.isdecimal():
+            uid = parse_cookie_uid(read_cookie_file(path) or "")
+            if uid is None or str(uid) != path.stem:
+                findings.append(HealthFinding(
+                    code="account_cookie_invalid", severity="warning",
+                    message=f"账号 {path.stem} 的登录文件不可读或身份不符，请重新扫码添加",
+                ))
 
     if cookie_path.is_file():
         try:
-            cookie_text = cookie_path.read_text(encoding="utf-8")
-        except OSError as exc:
+            cookie_text = cookie_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
             findings.append(
                 HealthFinding(
                     code="cookie_unreadable",
                     severity="warning",
-                    message=f"无法读取 cookies.txt：{exc}",
+                    message="无法读取 cookies.txt，请检查文件权限及 UTF-8 编码，或重新扫码登录",
                     path=str(cookie_path),
                 )
             )
@@ -122,21 +132,21 @@ def run_config_health_checks() -> HealthReport:
             base_raw = (raw.get("LLM_BASE_URL") or "").strip()
             if base_raw:
                 _resolve_base_url(base_raw)
-        except ValueError as exc:
-            findings.append(
-                HealthFinding(
-                    code="llm_env_invalid",
-                    severity="warning",
-                    message=f"llm.env 中的接口地址无效：{exc}",
-                    path=str(llm_path),
-                )
-            )
-        except OSError as exc:
+        except (OSError, UnicodeError):
             findings.append(
                 HealthFinding(
                     code="llm_env_unreadable",
                     severity="warning",
-                    message=f"无法读取 llm.env：{exc}",
+                    message="无法读取 llm.env，请检查文件权限及 UTF-8 编码",
+                    path=str(llm_path),
+                )
+            )
+        except ValueError:
+            findings.append(
+                HealthFinding(
+                    code="llm_env_invalid",
+                    severity="warning",
+                    message="llm.env 中的接口地址无效，请在设置中检查并重新保存",
                     path=str(llm_path),
                 )
             )

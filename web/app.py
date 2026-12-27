@@ -265,11 +265,9 @@ def api_accounts() -> dict[str, Any]:
 
 @app.post("/api/accounts/switch", tags=["account"])
 def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
-    from src.account_pool import set_active
+    from src.account_pool import accounts_dir_has, set_active
 
     if not set_active(request.uid):
-        # set_active 返回 False 有两种原因：账号不存在，或 BILI_COOKIE env
-        # 覆盖身份拒绝切换（见 account_pool.set_active）
         import os
 
         if os.environ.get("BILI_COOKIE", "").strip():
@@ -277,6 +275,8 @@ def api_switch_account(request: AccountSwitchRequest) -> dict[str, Any]:
                 ErrorCode.VALIDATION_ERROR,
                 "检测到 BILI_COOKIE 环境变量覆盖账号身份，无法切换账号（请清除环境变量后重试）",
             )
+        if accounts_dir_has(request.uid):
+            raise AppError(ErrorCode.VALIDATION_ERROR, "账号凭据不可用或切换失败，请检查本机配置或重新扫码")
         raise AppError(ErrorCode.NOT_FOUND, f"账号 {request.uid} 不存在")
     return {"ok": True, "active_uid": browser_id(request.uid)}
 
