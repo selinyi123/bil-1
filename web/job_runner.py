@@ -30,6 +30,7 @@ from src.log_context import job_log_context
 from src.log_span import log_event
 from web.actions import TripleParticipateFailed, run_action
 from web.event_hub import event_hub
+from src.log_redact import redact_obj
 from web.user_messages import JOB_ACTION_LABELS, friendly_error, sanitize_log
 
 logger = get_logger("job")
@@ -71,7 +72,7 @@ def job_identity_policy(action: str) -> str:
 
 def _publish_job_event(event: str, data: dict[str, Any]) -> None:
     try:
-        event_hub.publish(event, data)
+        event_hub.publish(event, redact_obj(data))
     except Exception:
         logger.exception("发布任务事件失败 event=%s", event)
 
@@ -415,8 +416,10 @@ class JobRunner:
             raise
         return job_id
 
-    def cancel(self) -> bool:
+    def cancel(self, expected_job_id: int | None = None) -> bool:
         with self._lock:
+            if expected_job_id is not None and self._status.id != expected_job_id:
+                return False
             if self._status.state != "running":
                 return False
             if self._cancel_event:

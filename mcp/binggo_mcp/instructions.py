@@ -28,7 +28,7 @@ INSTRUCTIONS = f"""
 1. account_get：已登录则勿盲目重登（除非用户明确要求换号/重登）。
 2. account_login：等待二维码就绪后返回 **PNG 图片**；此时登录 Job 仍在服务端进行。
 3. 把图片展示给用户，请其用哔哩哔哩 App 扫码并确认。
-4. 串行轮询 job_get，查看 result.login_phase / state，直到 success 或 error。
+4. 记下启动回执的 job.id，后续查询、取码和取消都传这个 job_id。串行轮询 job_get，查看 result.login_phase / state，直到终态。
 5. 若二维码刷新（qrcode_refreshed_at 变化）：再调 account_login_qrcode 取新图并展示。
 6. 用户要放弃扫码：account_login_cancel（等同网页点 ×）。**不能**取消其它业务 Job。
 7. 成功后 account_get 确认昵称。

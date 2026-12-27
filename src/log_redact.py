@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from src.config_files import SENSITIVE_FIELDS
 from src.secrets_inventory import is_redact_secret_key
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -40,7 +41,7 @@ def redact_obj(obj: Any) -> Any:
         cleaned: dict[str, Any] = {}
         for key, value in obj.items():
             key_s = str(key)
-            if is_redact_secret_key(key_s):
+            if is_redact_secret_key(key_s) or (isinstance(value, str) and key_s.lower() in SENSITIVE_FIELDS):
                 cleaned[key_s] = "***"
             else:
                 cleaned[key_s] = redact_obj(value)

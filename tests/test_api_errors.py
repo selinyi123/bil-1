@@ -101,7 +101,7 @@ def test_refresh_status_ok_without_llm() -> None:
     ), patch("web.app.resolve_effective_uid", return_value=999001), patch(
         "web.app.runner.try_start", return_value=42
     ) as start_mock, patch(
-        "web.app.runner.get_status"
+        "web.app.runner.resolve_job_status"
     ) as status_mock:
         status_mock.return_value.to_dict.return_value = {
             "id": 42,
@@ -124,7 +124,7 @@ def test_job_ready_refresh_all_starts() -> None:
     ), patch("web.app.resolve_effective_uid", return_value=999001), patch(
         "web.app.runner.try_start", return_value=7
     ) as start_mock, patch(
-        "web.app.runner.get_status"
+        "web.app.runner.resolve_job_status"
     ) as status_mock:
         status_mock.return_value.to_dict.return_value = {
             "id": 7,

@@ -1,0 +1,115 @@
+"""同一动作连续启动不能改变前一位调用方所见的任务。"""
+import asyncio
+import threading
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.job_store import finish_job, insert_running_job
+from web.app import app, runner
+from web.job_runner import JobStatus
+
+
+def _job(state="success", **result):
+    jid = insert_running_job(action="refresh_all", label="更新", source="auto",
+                             account_uid=42, params={"private": "private-in-params"})
+    finish_job(jid, state=state, message="已结束", log_summary="SESSDATA=private-in-log",
+               result={"token": "private-in-result", "bot_token": "private-in-bot", **result})
+    return jid
+
+
+def test_start_and_fetch_remain_bound_after_next_start(isolated_home, monkeypatch):
+    first = _job()
+    monkeypatch.setattr(runner, "_status", JobStatus(id=first + 1, action="refresh_all", state="running"))
+    client = TestClient(app)
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True}),
+        patch("web.api_errors.is_llm_ready", return_value=True),
+        patch("web.app.resolve_effective_uid", return_value=42),
+        patch.object(runner, "is_running", return_value=False),
+        patch.object(runner, "try_start", return_value=first),
+    ):
+        response = client.post("/api/jobs", json={"action": "refresh_all"})
+    assert response.json()["job"]["id"] == first
+    saved = client.get(f"/api/jobs/{first}")
+    assert saved.json()["state"] == "success" and saved.json()["account_uid"] == "42"
+    assert "private-in-" not in saved.text + response.text
+    assert client.get("/api/jobs/current").json()["id"] == first + 1
+    assert client.get("/api/jobs/999").status_code == 404
+    assert client.get("/api/jobs/99999999999999999999999999").status_code == 400
+
+
+def test_cancel_and_qr_are_bound_to_running_login(isolated_home, monkeypatch):
+    current = JobStatus(id=22, action="login", state="running")
+    monkeypatch.setattr(runner, "_status", current)
+    cancel = threading.Event()
+    monkeypatch.setattr(runner, "_cancel_event", cancel)
+    qr = isolated_home / "data" / "qr.png"
+    qr.write_bytes(b"mock")
+    monkeypatch.setattr("web.app.QR_IMAGE_PATH", qr)
+    client = TestClient(app)
+    assert client.post("/api/jobs/cancel?job_id=21").status_code == 409
+    assert not cancel.is_set()
+    assert client.get("/api/login/qrcode?job_id=22").status_code == 404
+    current.result = {"qrcode_refreshed_at": 123}
+    assert client.get("/api/login/qrcode?job_id=21").status_code == 404
+    assert client.get("/api/login/qrcode?job_id=22").content == b"mock"
+    assert client.post("/api/jobs/cancel?job_id=22").json()["job"]["id"] == 22
+    assert cancel.is_set()
+
+
+def test_history_returns_bounded_summaries_without_logs_or_inputs(isolated_home):
+    ids = [_job(), _job(sources_failed=1), _job("error", completed=[{"outcome_unknown": True}]),
+           _job(partial=True), _job("interrupted"), _job("cancelled")]
+    client = TestClient(app)
+    response = client.get("/api/jobs/recent?limit=5")
+    assert response.status_code == 200
+    rows = response.json()["jobs"]
+    assert [item["id"] for item in rows] == ids[:0:-1]
+    assert [item["attention"] for item in rows] == ["", "interrupted", "partial", "unknown", "partial"]
+    assert not ({"params", "result", "log", "log_summary"} & set(rows[0]))
+    assert "private-in-" not in response.text
+    assert client.get("/api/jobs/recent?limit=5000").status_code == 400
+
+
+def test_mcp_uses_exact_id_and_fails_closed_on_mismatched_reply(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "mcp"))
+    from binggo_mcp import jobs
+
+    client = AsyncMock()
+    active = {"id": 10, "state": "running", "action": "refresh_all"}
+    client.post_json.return_value = {"job": active}
+    calls = []
+
+    async def get(path):
+        calls.append(path)
+        if len(calls) == 1:
+            return {"state": "idle"}
+        return dict(active, id=10 if path == "/api/jobs/10" else 11, state="success")
+
+    client.get_json.side_effect = get
+    result = asyncio.run(jobs.run_job_to_terminal(client, "refresh_all"))
+    assert result["job"]["id"] == 10
+    assert calls == ["/api/jobs/current", "/api/jobs/10"]
+    with pytest.raises(jobs.BinggoApiError):
+        asyncio.run(jobs.wait_job_terminal(client, expected_job_id=25, timeout_sec=0))
+
+
+def test_mcp_binds_login_qr_and_cancellation(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "mcp"))
+    from binggo_mcp import jobs
+
+    client = AsyncMock()
+    job = {"id": 21, "action": "login", "state": "running", "result": {"qrcode_refreshed_at": 123}}
+    client.get_json.side_effect = [{"state": "idle"}, job, job, dict(job, id=22)]
+    client.post_json.return_value = {"job": job}
+    client.get_bytes.return_value = b"mock"
+    assert asyncio.run(jobs.start_login_until_qrcode(client)) == (job, b"mock")
+    client.get_bytes.assert_awaited_once_with("/api/login/qrcode", params={"job_id": 21})
+    asyncio.run(jobs.cancel_login_only(client, 21))
+    client.request.assert_awaited_once_with("POST", "/api/jobs/cancel", params={"job_id": 21})
+    with pytest.raises(jobs.BinggoApiError):
+        asyncio.run(jobs.cancel_login_only(client, 21))
+    assert client.request.await_count == 1

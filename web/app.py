@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Query, Request
+from fastapi import Path as ApiPath
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -17,6 +18,8 @@ from src.app_logging import get_logger, setup_logging
 from src.app_paths import __version__, ensure_user_dirs
 from src.bilibili_auth import resolve_effective_uid
 from src.bilibili_login import QR_IMAGE_PATH
+from src.job_store import list_recent_jobs
+from src.log_redact import redact_obj
 from src.llm_client import test_llm_connection
 from src.llm_settings import (
     build_llm_config_from_inputs,
@@ -380,21 +383,57 @@ def api_start_job(request: JobRequest) -> dict[str, Any]:
         if effective_uid is None:
             raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
         account_uid = str(effective_uid)
-    if runner.try_start(request.action, params, source="ui", account_uid=account_uid) is None:
+    job_id = runner.try_start(request.action, params, source="ui", account_uid=account_uid)
+    if job_id is None:
         raise AppError(ErrorCode.JOB_BUSY, "已有任务正在运行")
-    return {"ok": True, "job": runner.get_status().to_dict()}
+    return {"ok": True, "job": _job_snapshot(job_id)}
+
+
+def _job_snapshot(job_id: int | None) -> dict[str, Any]:
+    job = runner.resolve_job_status(job_id) if job_id is not None else runner.get_status()
+    return redact_obj(job.to_dict())
 
 
 @app.post("/api/jobs/cancel", response_model=JobStartOut, tags=["stable"])
-def api_cancel_job() -> dict[str, Any]:
-    if not runner.cancel():
-        raise AppError(ErrorCode.JOB_NOT_CANCELLABLE, "当前没有可取消的任务")
-    return {"ok": True, "job": runner.get_status().to_dict()}
+def api_cancel_job(job_id: int | None = Query(None, gt=0)) -> dict[str, Any]:
+    target = job_id if job_id is not None else runner.get_status().id
+    if target is None or not runner.cancel(expected_job_id=target):
+        raise AppError(ErrorCode.JOB_NOT_CANCELLABLE, "指定任务已结束或不可取消")
+    return {"ok": True, "job": _job_snapshot(target)}
 
 
 @app.get("/api/jobs/current", response_model=JobStatusOut, tags=["stable"])
 def api_current_job() -> dict[str, Any]:
-    return runner.get_status().to_dict()
+    return _job_snapshot(None)
+
+
+def _job_attention(row: dict[str, Any]) -> str:
+    result = row["result"] if isinstance(row["result"], dict) else {}
+    completed = result.get("completed")
+    if result.get("outcome_unknown") or (
+        isinstance(completed, list) and any(isinstance(i, dict) and i.get("outcome_unknown") for i in completed)
+    ):
+        return "unknown"
+    if result.get("partial_failure") or result.get("partial") or result.get("sources_failed"):
+        return "partial"
+    return row["state"] if row["state"] in {"interrupted", "error"} else ""
+
+
+@app.get("/api/jobs/recent", tags=["stable"])
+def api_recent_jobs(limit: int = Query(30, ge=1, le=50)) -> dict[str, Any]:
+    keys = ("id", "action", "label", "state", "source", "account_uid", "started_at", "finished_at")
+    return {"jobs": redact_obj([
+        {**{k: row[k] for k in keys}, "attention": _job_attention(row)}
+        for row in list_recent_jobs(limit)
+    ])}
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobStatusOut, tags=["stable"])
+def api_job(job_id: int = ApiPath(gt=0, le=2**63 - 1)) -> dict[str, Any]:
+    snapshot = _job_snapshot(job_id)
+    if not snapshot.get("action"):
+        raise AppError(ErrorCode.NOT_FOUND, "任务记录不存在或已清理")
+    return snapshot
 
 
 @app.get("/api/runtime", tags=["stable"])
@@ -690,11 +729,21 @@ def api_logout() -> dict[str, Any]:
 
 
 @app.get("/api/login/qrcode", tags=["stable"])
-def api_login_qrcode() -> FileResponse:
-    if not QR_IMAGE_PATH.exists():
+def api_login_qrcode(job_id: int | None = Query(None, gt=0)) -> Response:
+    status = runner.get_status()
+    if (status.action != "login" or status.state != "running" or
+            (job_id is not None and status.id != job_id) or
+            not (status.result or {}).get("qrcode_refreshed_at")):
         raise AppError(ErrorCode.NOT_FOUND, "二维码尚未生成")
-    return FileResponse(
-        QR_IMAGE_PATH,
+    try:
+        image = QR_IMAGE_PATH.read_bytes()
+    except OSError as exc:
+        raise AppError(ErrorCode.NOT_FOUND, "二维码尚未生成") from exc
+    current = runner.get_status()
+    if current.id != status.id or current.state != "running":
+        raise AppError(ErrorCode.NOT_FOUND, "扫码登录已结束")
+    return Response(
+        image,
         media_type="image/png",
         headers={
             "Cache-Control": "no-store, no-cache, must-revalidate",

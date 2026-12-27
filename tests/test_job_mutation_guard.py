@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from src.writer_lock import WriterLock
 from web.app import app, runner
+from web.job_runner import JobStatus
 
 
 def test_busy_guard_covers_every_web_mutation_and_keeps_stop_available(isolated_home):
@@ -22,6 +23,7 @@ def test_busy_guard_covers_every_web_mutation_and_keeps_stop_available(isolated_
     assert ("put", "/api/settings/notify") in mutations and ("post", "/api/logout") in mutations
     with (
         patch.object(runner, "is_running", return_value=True),
+        patch.object(runner, "_status", JobStatus(id=7, action="login", state="running")),
         patch.object(runner, "cancel", return_value=True) as cancel,
         patch("web.app.auto_scheduler.stop", return_value={}) as stop,
         patch("web.app.auto_scheduler.start", return_value={}),
