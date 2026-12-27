@@ -157,16 +157,16 @@ def _restore_value(saved: Any, incoming: Any) -> Any:
     if isinstance(incoming, dict):
         if not isinstance(saved, dict):
             saved = {}
-        return {
-            key: (
-                saved.get(key)
-                if _is_config_secret(key)
-                and value == _SECRET_PLACEHOLDER
-                and saved.get(key) not in ("", None)
-                else _restore_value(saved.get(key), value)
-            )
-            for key, value in incoming.items()
-        }
+        result = {}
+        for key, value in incoming.items():
+            previous = saved.get(key)
+            if _is_config_secret(key) and value == _SECRET_PLACEHOLDER:
+                if previous in ("", None, _SECRET_PLACEHOLDER):
+                    raise ValueError("当前配置中没有可保留的对应凭据，请重新填写或留空")
+                result[key] = previous
+            else:
+                result[key] = _restore_value(previous, value)
+        return result
     if isinstance(incoming, list):
         saved_items = saved if isinstance(saved, list) else []
         return [

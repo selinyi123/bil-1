@@ -117,7 +117,9 @@ def test_restore_secrets_in_list_uses_same_index(isolated_home) -> None:
     assert restored["channels"][0]["token"] == "TOKEN-A"
     assert restored["channels"][1]["token"] == "TOKEN-B"
 
-    # incoming 比 saved 长时，多出来的项没有旧值可恢复，占位符原样保留
+    # 新增项没有可恢复的凭据，拒绝把掩码当作真实值写回。
     longer = {"channels": incoming["channels"] + [{"name": "c", "token": "****"}]}
-    restored_longer = restore_config_secrets(saved, longer)
-    assert restored_longer["channels"][2]["token"] == "****"
+    with pytest.raises(ValueError, match="凭据"):
+        restore_config_secrets(saved, longer)
+    longer["channels"][2]["token"] = ""
+    assert restore_config_secrets(saved, longer)["channels"][2]["token"] == ""

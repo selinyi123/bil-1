@@ -22,7 +22,7 @@ from src.message_api import (
     mark_dm_read,
 )
 from src.message_types import DmSession, MessageEntry, MessageType
-from src.notify import load_notify_config, send_notify
+from src.notify import load_notify_config, send_notify, validate_notify_channels
 
 DEFAULT_KEYWORDS = [
     "中奖|恭喜|获得|幸运|抽中|奖品|填写地址|核对信息",
@@ -40,6 +40,11 @@ def notify_keywords(config: dict) -> list[str]:
     if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
         raise ValueError("中奖关键词应为字符串列表")
     return patterns
+
+
+def validate_notify_settings(config: dict) -> None:
+    notify_keywords(config)
+    validate_notify_channels(config)
 
 
 def judge_keywords(text: str, patterns: list[str] | None = None) -> bool:

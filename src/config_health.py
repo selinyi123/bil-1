@@ -47,6 +47,7 @@ def run_config_health_checks() -> HealthReport:
     from src import app_paths
     from src.account_context import parse_cookie_uid
     from src.account_pool import read_cookie_file
+    from src.config_files import read_config_file
 
     findings: list[HealthFinding] = []
     cookie_path = app_paths.cookie_file()
@@ -89,6 +90,23 @@ def run_config_health_checks() -> HealthReport:
                     code="account_cookie_invalid", severity="warning",
                     message=f"账号 {path.stem} 的登录文件不可读或身份不符，请重新扫码添加",
                 ))
+
+        prefix, _, name = path.name.partition(".")
+        account = path.parent == accounts_dir and prefix.isdecimal()
+        try:
+            if path.name == "notify.json" or (account and name == "notify.json"):
+                from src.draw_check import validate_notify_settings
+
+                validate_notify_settings(read_config_file("notify.json", int(prefix) if account else None) or {})
+            elif account and name == "participate_enhance.json":
+                from src.participate_enhance import account_enhance
+
+                account_enhance(int(prefix))
+        except ValueError:
+            findings.append(HealthFinding(
+                code="settings_invalid", severity="warning", path=str(path),
+                message=f"{path.name} 无法使用，请检查文件权限和配置内容" + ("，或在设置中恢复共享" if account else ""),
+            ))
 
     if cookie_path.is_file():
         try:

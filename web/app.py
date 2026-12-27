@@ -579,14 +579,6 @@ def api_get_llm_settings() -> dict[str, Any]:
     }
 
 
-def _validate_notify_settings(config: dict[str, Any]) -> None:
-    from src.draw_check import notify_keywords
-    from src.notify import validate_notify_channels
-
-    notify_keywords(config)
-    validate_notify_channels(config)
-
-
 def _read_settings(name: str, account_uid: str | None) -> tuple[int | None, dict[str, Any], dict[str, Any]]:
     from src.config_files import config_json_path, read_config_file
 
@@ -595,7 +587,13 @@ def _read_settings(name: str, account_uid: str | None) -> tuple[int | None, dict
     try:
         current = read_config_file(name, target)
         if name == "notify.json" and current is not None:
-            _validate_notify_settings(current)
+            from src.draw_check import validate_notify_settings
+
+            validate_notify_settings(current)
+        if name == "participate_enhance.json" and target is not None and current is not None:
+            from src.participate_enhance import validate_participate_enhance
+
+            current = validate_participate_enhance(current)
         has_override = (current is not None if target is not None else
                         bool(uid and config_json_path(name, uid).exists()))
     except (ValueError, OSError) as exc:
@@ -645,18 +643,13 @@ def api_get_enhance_settings(account_uid: str | None = None) -> dict[str, Any]:
 
 @app.put("/api/settings/enhance", tags=["settings"])
 def api_update_enhance_settings(request: dict[str, Any], account_uid: str | None = None) -> dict[str, Any]:
-    from pydantic import ValidationError
-
-    from src.participate_enhance import EnhanceSettingsModel, format_enhance_validation_error
+    from src.participate_enhance import validate_participate_enhance
 
     uid, _, meta = _read_settings("participate_enhance.json", account_uid)
     try:
-        merged = EnhanceSettingsModel.model_validate(request).model_dump()
-    except ValidationError as exc:
-        raise AppError(
-            ErrorCode.VALIDATION_ERROR,
-            f"参与增强配置无效：{format_enhance_validation_error(exc)}",
-        ) from exc
+        merged = validate_participate_enhance(request)
+    except ValueError as exc:
+        raise AppError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
     _save_settings("participate_enhance.json", uid, merged)
     return {**meta, "has_override": uid is not None or meta["has_override"], "config": _browser_enhance(merged)}
 
@@ -681,14 +674,14 @@ def api_get_notify_settings(account_uid: str | None = None) -> dict[str, Any]:
 @app.put("/api/settings/notify", tags=["settings"])
 def api_update_notify_settings(request: dict[str, Any], account_uid: str | None = None) -> dict[str, Any]:
     from src.config_files import restore_config_secrets
+    from src.draw_check import validate_notify_settings
 
     uid, saved, _ = _read_settings("notify.json", account_uid)
     try:
-        _validate_notify_settings(request)
+        validate_notify_settings(request)
+        restored = restore_config_secrets(saved, request)
     except ValueError as exc:
         raise AppError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
-    # 占位符只能从同一范围的旧值恢复，首次独立保存不能复制共享凭据。
-    restored = restore_config_secrets(saved, request)
     _save_settings("notify.json", uid, restored)
     return api_get_notify_settings(account_uid)
 

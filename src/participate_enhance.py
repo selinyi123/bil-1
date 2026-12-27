@@ -276,10 +276,14 @@ def account_enhance(uid: int) -> dict:
     raw = read_config_file(name, uid)
     if raw is None:
         return sanitize_participate_enhance(read_config_file(name))
+    return validate_participate_enhance(raw)
+
+
+def validate_participate_enhance(raw: dict) -> dict:
     try:
         return EnhanceSettingsModel.model_validate(raw).model_dump()
     except ValidationError as exc:
-        raise ValueError(f"独立参与增强配置无效：{format_enhance_validation_error(exc)}") from None
+        raise ValueError(f"参与增强配置无效：{format_enhance_validation_error(exc)}") from None
 
 
 @contextmanager

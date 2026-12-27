@@ -64,6 +64,8 @@ def test_notify_placeholders_stay_in_scope_and_account_removal_clears_private_fi
 
     assert client.put(api, json=channel("shared-fixture")).status_code == 200
     assert not client.get(local).json()["config"].get("channels")
+    assert client.put(local, json=channel("****")).status_code == 400
+    assert not (pool / f"{B}.notify.json").exists()
     result = client.put(local, json=channel("local-fixture"))
     assert result.status_code == 200
     for response in (result, client.get(local), client.get(api)):
@@ -157,6 +159,32 @@ def test_form_cannot_overwrite_malformed_notification_settings(pool, bad):
     assert client.get(url).status_code >= 400
     assert client.put(url, json={"keywords": []}).status_code >= 400
     assert path.read_bytes() == original
+
+
+def test_invalid_independent_settings_are_reported_and_recoverable(pool):
+    from src.config_health import run_config_health_checks
+
+    broken = {
+        "enhance": ("participate_enhance.json", {"action_interval_sec": {"min": 3, "max": 1}}),
+        "notify": ("notify.json", {"keywords": "fixture-do-not-echo"}),
+    }
+    for kind, (name, data) in broken.items():
+        path = pool / f"{B}.{name}"
+        original = json.dumps(data).encode()
+        path.write_bytes(original)
+        api = f"/api/settings/{kind}"
+        local = f"{api}?account_uid={B}"
+        assert client.get(api).json()["has_override"]
+        for response in (client.get(local), client.put(local, json={})):
+            assert response.status_code >= 400
+            assert "fixture-do-not-echo" not in response.text
+        assert path.read_bytes() == original
+        report = run_config_health_checks()
+        assert any(f.code == "settings_invalid" and f.path == str(path) for f in report.findings)
+        assert "fixture-do-not-echo" not in str(report)
+        assert client.delete(local).status_code == 200
+        assert not client.get(api).json()["has_override"]
+        assert not any(f.code == "settings_invalid" for f in run_config_health_checks().findings)
 
 
 def test_bad_settings_cannot_be_mistaken_for_an_empty_file(pool):
