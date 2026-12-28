@@ -6,7 +6,8 @@ import type { JobStatus } from "../types";
 import { fetchJSON } from "../api/client";
 import { invalidateAccount, isLlmConfigured, requireSetup, scrollToLlmSettings, syncProjectState } from "../account/index";
 import { buildActivityFilterJobParams, canUseTripleTargets, loadActivities, loadSummary, renderTripleParticipateBar } from "../activities/index";
-import { ACTION_LABELS, COMMENT_OPTIONAL_PATTERNS, FORWARD_REQUIRED_ACTIONS, INTERACT_REQUIRED_ACTIONS, JOB_RESULT_AUTO_DISMISS_MS, JOB_RESULT_EXIT_MS, PARTICIPATE_ACTIVE_KEYWORDS, PARTICIPATE_DONE_KEYWORDS, PARTICIPATE_FAIL_KEYWORDS, PARTICIPATE_PENDING_KEYWORDS, PARTICIPATE_STEP_LABELS, REFRESH_ALL_DS_COUNT, REFRESH_ALL_PIPELINE, REFRESH_ALL_PIPELINE_SUBSTEPS, REFRESH_WATCH_PIPELINE, RESERVE_REQUIRED_ACTIONS, RESERVE_STEP_LABELS, SYNC_TOAST_ACTIONS, jobLog, jobMessage, jobResultActions, jobResultBanner, jobResultBody, jobResultEyebrow, jobResultHint, jobResultIcon, jobResultProgress, jobResultSummary, jobResultTitle, logDock, logDockBadge, logDockPanel, logDockToggle, progressBanner, progressChip, progressDetail, progressFill, progressFillGlow, progressLabel, progressPercent, progressPercentSuffix, progressRing, progressSteps, progressTrack, qrcodeClose, qrcodeFrame, qrcodeImg, qrcodeModal, qrcodeOverlay, qrcodeOverlayIcon, qrcodeOverlayText, qrcodeStatus, qrcodeTitle, sidebarLoginBtn } from "../dom";
+import { JOB_RESULT_AUTO_DISMISS_MS, JOB_RESULT_EXIT_MS, PARTICIPATE_ACTIVE_KEYWORDS, PARTICIPATE_DONE_KEYWORDS, PARTICIPATE_FAIL_KEYWORDS, PARTICIPATE_PENDING_KEYWORDS, PARTICIPATE_STEP_LABELS, REFRESH_ALL_DS_COUNT, REFRESH_ALL_PIPELINE, REFRESH_ALL_PIPELINE_SUBSTEPS, REFRESH_WATCH_PIPELINE, RESERVE_STEP_LABELS, SYNC_TOAST_ACTIONS, jobLog, jobMessage, jobResultActions, jobResultBanner, jobResultBody, jobResultEyebrow, jobResultHint, jobResultIcon, jobResultProgress, jobResultSummary, jobResultTitle, logDock, logDockBadge, logDockPanel, logDockToggle, progressBanner, progressChip, progressDetail, progressFill, progressFillGlow, progressLabel, progressPercent, progressPercentSuffix, progressRing, progressSteps, progressTrack, qrcodeClose, qrcodeFrame, qrcodeImg, qrcodeModal, qrcodeOverlay, qrcodeOverlayIcon, qrcodeOverlayText, qrcodeStatus, qrcodeTitle, sidebarLoginBtn } from "../dom";
+import { participationSummary, payloadJoinedSuccess, renderParticipationReceipts, summarizeTripleResult } from "./participation";
 import { startRealtime } from "../realtime/sse";
 import { loadRecentJobs } from "./history";
 import { confirmRefreshAll } from "../shell/confirm";
@@ -31,14 +32,6 @@ interface FailureLike {
   message?: string;
   hint?: string;
   actions?: FailureAction[];
-}
-
-interface ActionResult {
-  action?: string;
-  ok?: boolean | null;
-  detail?: string;
-  extra?: { outcome_unknown?: boolean; state_unknown?: boolean; ownership_unknown?: boolean };
-  [key: string]: unknown;
 }
 
 interface TripleLane {
@@ -609,75 +602,6 @@ export function parseTripleProgressLanes(message: string | undefined) {
     });
 }
 
-export function commentFailureOptional(action: ActionResult) {
-  if (!action || action.action !== "comment" || action.ok) return false;
-  const detail = String(action.detail || "");
-  return COMMENT_OPTIONAL_PATTERNS.some((pattern) => pattern.test(detail));
-}
-
-export function participationSucceeded(actions: ActionResult[], lotteryType: string) {
-  const actionMap = new Map((actions || []).map((item) => [item?.action, item]));
-  if (lotteryType === "预约抽奖") {
-    return RESERVE_REQUIRED_ACTIONS.every((name) => actionMap.get(name)?.ok === true);
-  }
-  if (lotteryType === "互动抽奖") {
-    if (!INTERACT_REQUIRED_ACTIONS.every((name) => actionMap.get(name)?.ok === true)) return false;
-    const comment = actionMap.get("comment");
-    if (comment && comment.ok !== true && !commentFailureOptional(comment)) return false;
-    return true;
-  }
-  if (lotteryType === "转发抽奖") {
-    return FORWARD_REQUIRED_ACTIONS.every((name) => actionMap.get(name)?.ok === true);
-  }
-  return (actions || []).every((item) => item?.ok !== false);
-}
-
-export function payloadJoinedSuccess(payload: Record<string, any> | null | undefined) {
-  if (payload?.status !== "joined") return false;
-  const actions = payload?.actions || [];
-  if (!actions.length) return false;
-  return participationSucceeded(actions, payload?.lottery_type || "");
-}
-
-export function summarizeTripleResult(result: Record<string, any>) {
-  const items = result?.items || result?.completed || [];
-  let joined = 0;
-  let failed = 0;
-  for (const item of items) {
-    if (payloadJoinedSuccess(item)) joined += 1;
-    else failed += 1;
-  }
-  return { joined, failed, total: items.length };
-}
-
-export function renderActionChips(actions: ActionResult[]) {
-  if (!actions?.length) return "";
-  return `
-    <div class="participation-result-steps">
-      ${actions
-        .map((item) => {
-          let label = (ACTION_LABELS as Record<string, string>)[item?.action || ""] || item?.action || "步骤";
-          let stepState = "skipped";
-          let icon = "○";
-          if (item?.extra?.outcome_unknown || item?.partial) {
-            icon = "?";
-            label += "待核实";
-          } else if (item?.extra?.state_unknown) {
-            label += "未执行";
-          } else if (item?.ok === true) {
-            stepState = "done";
-            icon = "✓";
-            if (item?.extra?.ownership_unknown) label += "（未取得 ID）";
-          } else if (item?.ok === false) {
-            stepState = "failed";
-            icon = "×";
-          }
-          return `<span class="participation-result-step ${stepState}">${icon} ${escapeHtml(label)}</span>`;
-        })
-        .join("")}
-    </div>`;
-}
-
 export function classifyLaneStatus(status: string) {
   const text = String(status || "");
   if (PARTICIPATE_FAIL_KEYWORDS.some((keyword) => text.includes(keyword))) return "failed";
@@ -740,58 +664,6 @@ export function restartParticipationResultProgress() {
   jobResultProgress.style.animation = "";
 }
 
-export function renderParticipationStepResults(result: Record<string, any>) {
-  const actions = result?.actions || [];
-  if (!actions.length) {
-    const message = sanitizeUserText(result?.message || "");
-    if (result?.status === "joined" && !payloadJoinedSuccess(result)) {
-      return `<p class="caption">参与未完成：${escapeHtml(message || "请查看任务日志")}</p>`;
-    }
-    return message
-      ? `<p class="caption">${escapeHtml(message)}</p>`
-      : `<p class="caption">暂无步骤明细，可在任务日志中查看详情。</p>`;
-  }
-  return renderActionChips(actions);
-}
-
-export function renderTripleParticipationResults(result: Record<string, any>) {
-  const targets: any[] = result?.targets || [];
-  const items: any[] = result?.items || result?.completed || [];
-  const itemMap = new Map(items.map((item) => [String(item?.dynamic_id || ""), item]));
-  const rows = (targets.length ? targets : items).map((entry) => {
-    const dynamicId = String(entry?.dynamic_id || "");
-    const payload = itemMap.get(dynamicId) || entry;
-    const title = payload?.activity_title || entry?.activity_title || dynamicId || "未知活动";
-    const lotteryType = payload?.lottery_type || entry?.lottery_type || "";
-    const actions = payload?.actions || [];
-    const succeeded = payloadJoinedSuccess(payload);
-    const status = String(payload?.status || "");
-    let statusLabel = "未完成";
-    let statusClass = "skipped";
-    if (payload?.outcome_unknown) {
-      statusLabel = "待核实";
-    } else if (succeeded) {
-      statusLabel = "成功";
-      statusClass = "success";
-    } else if (status === "failed" || (status === "joined" && !payloadJoinedSuccess(payload))) {
-      statusLabel = "失败";
-      statusClass = "failed";
-    }
-    const message = sanitizeUserText(payload?.message || "");
-    return `
-      <div class="participation-result-item">
-        <div class="participation-result-item-title" title="${escapeHtml(title)}">${escapeHtml(truncateText(title, 42))}</div>
-        ${lotteryType ? `<span class="participation-result-item-meta">${escapeHtml(lotteryType)}</span>` : ""}
-        <span class="participation-result-status ${statusClass}">${statusLabel}</span>
-        ${actions.length ? renderActionChips(actions) : message ? `<p class="caption">${escapeHtml(message)}</p>` : ""}
-      </div>`;
-  });
-  if (!rows.length) {
-    return `<p class="caption">暂无活动结果，可在任务日志中查看详情。</p>`;
-  }
-  return `<div class="participation-result-list">${rows.join("")}</div>`;
-}
-
 export function showParticipationResult(job: JobStatus) {
   if (!jobResultBanner || (job.action !== "participate" && job.action !== "participate_triple")) return;
   if (job.result?.skipped) return;
@@ -825,6 +697,10 @@ export function showParticipationResult(job: JobStatus) {
     tone = "is-partial";
     icon = "!";
     title = "本机参与记录不完整";
+  } else if (job.state === "cancelled") {
+    tone = "is-partial";
+    icon = "◐";
+    title = "已取消，停止前的操作仍然有效";
   } else if (allSucceeded) {
     tone = "is-success";
     icon = "✓";
@@ -838,13 +714,19 @@ export function showParticipationResult(job: JobStatus) {
   jobResultBanner.className = `job-result-banner ${tone}`;
   jobResultBanner.hidden = false;
   if (jobResultIcon) jobResultIcon.textContent = icon;
-  if (jobResultEyebrow) jobResultEyebrow.textContent = isTriple ? "三连参与结果" : "参与结果";
+  if (jobResultEyebrow) {
+    const account = job.account_uid ? ` · UID ${job.account_uid}` : "";
+    jobResultEyebrow.textContent = (isTriple ? "三连参与结果" : "参与结果") + account;
+  }
   if (jobResultTitle) jobResultTitle.textContent = title;
   if (jobResultSummary) {
     const fallback = joined > 0 ? "请查看下方各活动执行情况" : "请查看下方步骤详情";
-    jobResultSummary.textContent = sanitizeUserText(job.message) || fallback;
+    const brief = job.state === "cancelled" ? "可在最近任务中核对各步骤。" :
+      !isTriple && joined && job.attention === "incomplete" ? "参与条件已满足，自动清理可能无法识别本次操作。" :
+      participationSummary(job);
+    jobResultSummary.textContent = brief || sanitizeUserText(job.message) || fallback;
   }
-  const needsFailureHelp = (job.state === "error" || (joined > 0 && failed > 0) || (joined === 0 && failed > 0));
+  const needsFailureHelp = job.state === "error" || job.attention === "unknown" || (failed > 0 && job.state !== "cancelled");
   const failure = needsFailureHelp || job.attention === "incomplete" ? classifyJobFailure(job) : null;
   if (jobResultHint) {
     if (failure?.hint) {
@@ -857,9 +739,7 @@ export function showParticipationResult(job: JobStatus) {
   }
   renderFailureActions(jobResultActions, failure);
   if (jobResultBody) {
-    jobResultBody.innerHTML = isTriple
-      ? renderTripleParticipationResults(result)
-      : renderParticipationStepResults(result);
+    jobResultBody.innerHTML = renderParticipationReceipts(job);
   }
 
   jobResultBanner.classList.remove("is-hiding");
@@ -1233,7 +1113,7 @@ export async function handleJobCompletion(job: JobStatus) {
     await new Promise((resolve) => window.setTimeout(resolve, 450));
   }
 
-  if (isParticipation && (job.state === "success" || job.state === "error")) {
+  if (isParticipation && (job.state === "success" || job.state === "error" || (job.state === "cancelled" && job.attention))) {
     if (job.result?.skipped && job.attention === "incomplete") {
       showFailureToast(classifyJobFailure(job), job);
     } else if (job.result?.skipped) {

@@ -125,7 +125,9 @@ python scripts/fetch_activity_info.py --force
 python scripts/participate.py 1208931614786060297
 ```
 
-**功能**：根据 `enriched_latest.json` 自动识别活动类型。互动/转发类依次执行五项操作（点赞 → 关注 → 收藏 → 转发 → 评论），预约类执行预约点击；已完成项会跳过，避免重复点击取消状态。参与成功后自动更新 `enriched_latest.json`、`data/participations.json` 与 `data/participation_actions.json`。
+命令从本机活动库识别类型，会实际执行参与。互动和转发依次检查点赞、关注、收藏、转发和评论，预约依次检查关注和预约。已满足的步骤会跳过。
+
+命令输出 JSON。退出码 0 表示 `status=joined`，仍须核对 `receipt_incomplete`。若为真，SQLite 参与记录保存未确认，请保留输出并按 `actions` 核实平台结果。平台回执未知的步骤带 `extra.outcome_unknown`。请勿直接重跑参与命令。
 
 ## `run_dashboard.py`
 

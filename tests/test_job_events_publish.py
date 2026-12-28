@@ -190,6 +190,35 @@ def test_receipt_write_failure_never_replays_or_leaves_a_phantom_job(isolated_ho
     assert get_job(jid)["state"] == ("success" if fault == "SQLITE_FULL" else "interrupted")
 
 
+def test_even_minimal_receipt_retains_unknown_if_steps_do_not_fit(isolated_home):
+    import sqlite3
+
+    from src.job_store import finish_job, get_job
+
+    def save(jid, **fields):
+        if "actions" in fields["result"]:
+            error = sqlite3.OperationalError("full")
+            error.sqlite_errorcode = sqlite3.SQLITE_FULL
+            raise error
+        return finish_job(jid, **fields)
+
+    runner = JobRunner()
+    result = {"dynamic_id": "1100000000000000001", "outcome_unknown": True,
+              "actions": [{"action": "repost", "ok": False, "extra": {"outcome_unknown": True}}]}
+    with (
+        patch("web.job_runner.finish_job", side_effect=save) as write,
+        patch("web.job_runner.resolve_effective_uid", return_value=42),
+        patch("web.job_runner.capture_current_account_context", return_value=object()),
+        patch("web.job_runner.run_action", return_value={"ok": False, "result": result}) as perform,
+    ):
+        jid = runner.try_start("participate", account_uid=42)
+        runner.wait_until_terminal(jid, timeout_sec=5, initial_delay_sec=0, poll_interval_sec=0.05)
+    perform.assert_called_once()
+    assert write.call_count == 3
+    assert get_job(jid)["result"] == {"receipt_incomplete": True, "outcome_unknown": True}
+    assert runner.get_status().result["actions"] == result["actions"]
+
+
 @pytest.mark.parametrize("committed", [True, False])
 def test_local_write_glitch_preserves_the_receipt_and_never_repeats_the_action(isolated_home, committed):
     from src.job_store import finish_job, get_job

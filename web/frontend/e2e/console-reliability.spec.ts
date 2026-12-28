@@ -597,6 +597,84 @@ test("recent jobs reveal only the selected result and explain issues without res
   expect(writes).toEqual([]);
 });
 
+test("participation receipts show exact platform links and separate missing, skipped and uncertain steps", async ({ page }) => {
+  const source = "1100000000000000001", copy = "1100000000000000002", other = "1100000000000000003";
+  const jobs = [
+    { id: 66, action: "participate_triple", label: "三连参与", account_uid: "42", state: "error", attention: "unknown" },
+    { id: 65, action: "participate", label: "参与活动 " + other, account_uid: "43", state: "cancelled", attention: "partial" },
+    { id: 64, action: "participate", label: "参与活动", account_uid: "43", state: "interrupted", attention: "interrupted" },
+    { id: 63, action: "participate", label: "互动抽奖", account_uid: "42", state: "success", attention: "" },
+  ];
+  const completed = [
+    { dynamic_id: source, activity_title: "抽奖 <b>原文</b>", lottery_type: "转发抽奖", status: "failed",
+      receipt_incomplete: true, outcome_unknown: true, actions: [
+        { action: "like", ok: true, extra: { skipped: true } },
+        { action: "follow", ok: false, extra: { state_unknown: true } },
+        { action: "repost", ok: true, extra: { created_dynamic_id: copy } },
+        { action: "comment", ok: false, extra: { outcome_unknown: true } },
+      ] },
+    { dynamic_id: other, lottery_type: "预约抽奖", status: "joined",
+      actions: [{ action: "follow", ok: true }, { action: "reserve", ok: true }] },
+  ];
+  const results = [
+    { completed, outcome_unknown: true, receipt_incomplete: true },
+    { dynamic_id: other, status: "failed", actions: [
+      { action: "repost", ok: true, extra: { created_dynamic_id: '123" onclick="alert(1)' } }] },
+    { dynamic_id: source },
+    { dynamic_id: source, lottery_type: "互动抽奖", status: "joined", _truncated: true, actions: [
+      ...["like", "follow", "favorite", "repost"].map(action => ({ action, ok: true })),
+      { action: "comment", ok: false, extra: { optional: true } }] },
+  ];
+  const writes: string[] = [];
+  page.on("request", req => {
+    if (req.url().includes("/api/jobs") && req.method() !== "GET") writes.push(req.url());
+  });
+  await page.route("**/api/jobs/recent**", r => r.fulfill({ json: { jobs } }));
+  await page.route(/\/api\/jobs\/\d+$/, r => {
+    const i = jobs.findIndex(j => r.request().url().endsWith("/" + j.id));
+    return r.fulfill({ json: { ...jobs[i], result: results[i], message: i === 1 ? "任务已取消" : "", log: "本机日志" } });
+  });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await gotoOverview(page);
+  const detail = page.locator("#history-detail");
+  await page.locator('[data-job-id="66"]').click();
+  const first = detail.locator(".participation-result-item").first();
+  await expect(first).toContainText("抽奖 <b>原文</b>");
+  await expect(first.locator("b")).toHaveCount(0);
+  for (const label of ["点赞已跳过", "关注未执行", "✓ 转发", "评论待核实", "本机记录不完整"]) {
+    await expect(first).toContainText(label);
+  }
+  for (const id of [source, copy, other]) {
+    const link = detail.getByRole("link", { name: new RegExp(id) });
+    await expect(link).toHaveAttribute("href", "https://www.bilibili.com/opus/" + id);
+    await expect(link).toHaveAttribute("rel", /noreferrer/);
+  }
+  await expect(detail.locator(".participation-result-item").last()).toContainText("✓ 预约");
+  await expect(detail.locator("#history-log")).toBeHidden();
+  await detail.locator("summary").press("Enter");
+  await expect(detail.locator("#history-log")).toHaveText("本机日志");
+  await expect(detail.locator("#history-log")).toBeVisible();
+  expect(await detail.locator(".confirm-panel").evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+  await page.keyboard.press("Escape");
+  await page.locator('[data-job-id="65"]').click();
+  await expect(detail).toContainText("已取消");
+  await expect(detail.locator("#history-message")).not.toHaveText(/已取消.*已取消/);
+  await expect(detail.locator("#history-title")).not.toContainText(other);
+  await expect(detail.locator("#history-log")).toBeHidden();
+  await expect(detail).toContainText("✓ 转发");
+  await expect(detail.getByRole("link")).toHaveCount(1);
+  await expect(detail).not.toContainText(copy);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-job-id="64"]').click();
+  await expect(detail).toContainText("没有步骤回执");
+  await expect(detail).not.toContainText("✓ 转发");
+  await page.keyboard.press("Escape");
+  await page.locator('[data-job-id="63"]').click();
+  await expect(detail.locator(".participation-result-status")).toHaveText("已参与");
+  await expect(detail).toContainText("评论受限");
+  expect(writes).toEqual([]);
+});
+
 test("overview drill-down replaces stale filters and never participates", async ({ page }) => {
   const posts: string[] = [];
   page.on("request", r => { if (r.method() === "POST" && r.url().endsWith("/api/jobs")) posts.push(r.url()); });

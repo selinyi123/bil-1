@@ -200,9 +200,9 @@ def format_participation_log(payload: dict[str, Any]) -> str:
         label = PARTICIPATE_ACTION_LABELS.get(action, action)
         extra = item.get("extra") or {}
         mark = "✓" if item.get("ok") else "✗"
-        if extra.get("outcome_unknown"):
+        if extra.get("outcome_unknown") or item.get("partial"):
             mark = "?"
-        elif extra.get("state_unknown"):
+        elif extra.get("state_unknown") or extra.get("skipped"):
             mark = "○"
         detail = str(item.get("detail") or "").strip()
         if extra.get("ownership_unknown"):

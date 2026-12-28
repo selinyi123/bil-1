@@ -23,6 +23,7 @@ INSTRUCTIONS = f"""
 2. 若需登录：走「扫码登录流程」（见下），成功后再写。
 3. 写操作（job_* / auto_* / settings / watch）：一次一个；job_* 会阻塞到该任务结束才返回。
 4. 写完再读验证（job_get / account_get / activities_list 等）。
+5. 核对参与结果时按原编号调用 job_get(job_id=…)。查看 state、attention 与 result，逐项区分已跳过、待核实和本机记录不全。遇到不确定结果时先向用户说明已确认的步骤，不要再次提交参与。
 
 ## 扫码登录流程（重要）
 1. account_get：已登录则勿盲目重登（除非用户明确要求换号/重登）。

@@ -82,6 +82,7 @@ C:\Users\15745\miniconda3\python.exe -m binggo_mcp
 | 基址 | 固定 `http://127.0.0.1:8787`，直连本机，忽略环境代理，拒绝重定向 |
 | 串行 | 全部 tool 同一进程内全局锁，不能并发 |
 | Job | 除登录外，按启动回执的 `job.id` 等到终态。指定 `job_get(job_id=…)` 查看原任务，省略编号则读当前任务 |
+| 参与核对 | 查看 `job.state`、`job.attention` 和 `job.result`。单条读 `actions`，三连按动态编号读 `items` 或 `completed`。即使 `state=success` 也应报告 `receipt_incomplete`。遇到 `outcome_unknown` 时先核实，不能直接重发 |
 | 登录 | `account_login` 在二维码就绪后返回 PNG 和任务信息。后续 `job_get` 与 `account_login_qrcode` 都传入同一 `job_id` |
 | 取消 | 仅支持 `account_login_cancel(job_id=…)` 关闭对应的扫码登录 |
 | 密钥 | 不回传 Cookie / 明文 API Key |

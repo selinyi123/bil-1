@@ -2,6 +2,7 @@ import { fetchJSON } from "../api/client";
 import type { JobStatus } from "../types";
 import { formatUnixTimestamp, jobStateLabels } from "../utils/format";
 import { escapeHtml, sanitizeUserText } from "../utils/text";
+import { participationSummary, renderParticipationReceipts } from "./participation";
 
 type Entry = JobStatus & { id: number; state: string; attention: string };
 const filter = document.getElementById("history-attention")!;
@@ -77,15 +78,20 @@ function advice(attention: string, result: Record<string, unknown>) {
 async function showDetail(entry: Entry) {
   const message = document.getElementById("history-message")!;
   const note = document.getElementById("history-advice")!;
+  const receipts = document.getElementById("history-receipts")!;
+  const logPanel = document.getElementById("history-log-panel") as HTMLDetailsElement;
   const log = document.getElementById("history-log")!;
   const meta = document.getElementById("history-meta")!;
   const id = String(entry.id);
   const opened = ++detailGeneration;
-  document.getElementById("history-title")!.textContent = `${entry.label || entry.action} · #${id}`;
+  const name = entry.action === "participate" ? "参与活动" : entry.label || entry.action;
+  document.getElementById("history-title")!.textContent = `${name} · #${id}`;
   meta.textContent = `${origin(entry)} · ${formatUnixTimestamp(entry.started_at)}`;
   message.textContent = "正在读取任务详情…";
-  note.hidden = log.hidden = true;
+  receipts.replaceChildren();
+  note.hidden = logPanel.hidden = receipts.hidden = true;
   detail.showModal();
+  detail.querySelector(".confirm-panel")?.scrollTo(0, 0);
   try {
     const job = await fetchJSON<JobStatus>(`/api/jobs/${id}`);
     if (!detail.open || opened !== detailGeneration) return;
@@ -98,11 +104,16 @@ async function showDetail(entry: Entry) {
     }
     const attention = job.attention ?? entry.attention;
     const status = attention && attention !== "incomplete" ? attention : job.state || entry.state;
-    message.textContent = [jobStateLabels[status], sanitizeUserText(job.message)].filter(Boolean).join(" · ");
-    note.textContent = advice(attention, job.result || {});
+    message.textContent = participationSummary(job) ||
+      [jobStateLabels[status], sanitizeUserText(job.message)].filter(Boolean).join(" · ");
+    note.textContent = job.state === "cancelled" && attention === "partial"
+      ? "停止前已经完成的操作仍然有效。请核对下方步骤。" : advice(attention, job.result || {});
     note.hidden = !note.textContent;
+    receipts.innerHTML = renderParticipationReceipts(job);
+    receipts.hidden = !receipts.childElementCount;
     log.textContent = sanitizeUserText(job.log) || "没有可显示的日志。";
-    log.hidden = false;
+    logPanel.open = receipts.hidden;
+    logPanel.hidden = false;
     log.scrollTop = 0;
   } catch (err) {
     if (!detail.open || opened !== detailGeneration) return;

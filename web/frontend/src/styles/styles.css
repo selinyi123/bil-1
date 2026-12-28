@@ -1775,6 +1775,12 @@ html {
 #history-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; }
 #history-detail .confirm-panel { width: min(94vw, 640px); max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; }
 #history-log { max-height: 42dvh; }
+#history-log-panel { margin-top: 14px; }
+#history-log-panel summary { padding-block: 5px; font-size: 14px; cursor: pointer; color: var(--link); }
+#history-log-panel[open] summary { margin-bottom: 6px; }
+#history-message { font-size: 15px; font-weight: 600; margin: 16px 0 8px; }
+#history-advice { margin: 0 0 14px; line-height: 1.6; }
+#history-receipts { margin-top: 12px; }
 @media (max-width: 900px) {
   .history-row { grid-template-columns: minmax(0, 1fr) auto 8px; gap: 3px 8px; }
   .history-time { grid-column: 2; grid-row: 2; }
@@ -6288,7 +6294,9 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   border: 1px solid var(--job-card-border);
   border-radius: 18px;
   box-shadow: var(--shadow-md);
-  overflow: hidden;
+  max-height: calc(100dvh - 104px);
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .job-result-banner.is-visible .job-result-icon {
@@ -6518,8 +6526,9 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
 .participation-result-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 9px 12px;
   padding: 12px 14px;
   border-radius: 14px;
   border: 1px solid var(--border-soft);
@@ -6528,7 +6537,7 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
 
 .participation-result-item-title {
   flex: 1;
-  min-width: 0;
+  min-width: min(10em, 100%);
   font-size: 13px;
   font-weight: 600;
   color: var(--foreground);
@@ -6542,6 +6551,22 @@ button.stat-card:is(:hover, :focus-visible)::after { color: var(--link); }
   font-size: 11px;
   color: var(--foreground-muted);
 }
+
+.participation-result-item :is(.participation-result-steps, .caption, .receipt-links, .receipt-warning) {
+  flex-basis: 100%;
+}
+
+.receipt-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.receipt-links a { color: var(--link); padding-block: 3px; text-decoration: underline; text-underline-offset: 3px; }
+.receipt-warning, .participation-result-step.uncertain { color: var(--warning); font-size: 13px; margin: 0; }
+.participation-result-step.uncertain { background: var(--warning-soft); }
 
 .participation-result-status {
   flex-shrink: 0;

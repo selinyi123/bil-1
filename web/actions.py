@@ -6,7 +6,7 @@ import random
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import redirect_stderr, redirect_stdout
 from typing import Any, Callable
 
@@ -19,7 +19,7 @@ from src.log_span import PhaseSpanTracker, log_span
 from src.lottery_actions import ActionResult
 from src.lottery_classifier import PARTICIPATABLE_TYPES
 from src.participate_preflight import ensure_activity_participatable
-from src.participation import participate_activity
+from src.participation import ParticipationStopped, participate_activity
 from src.participation_log import participation_succeeded
 from src.pipeline.refresh_all_pipeline import PipelineResult, run_new_links_pipeline, run_refresh_all_pipeline
 from src.sources import (
@@ -122,6 +122,7 @@ def _participate_dynamic_payload(
             "message": sanitize_log(str(payload.get("message") or "参与未完成")),
             "actions": steps, "outcome_unknown": unknown,
             "partial_failure": unknown or any(a.get("ok") for a in steps),
+            **({"receipt_incomplete": True} if payload.get("receipt_incomplete") else {}),
         }
     return payload
 
@@ -338,10 +339,6 @@ def _run_ds_check(
 def _raise_if_cancelled(cancel_event: threading.Event | None) -> None:
     if cancel_event is not None and cancel_event.is_set():
         raise ValueError("任务已取消")
-
-
-class TripleParticipateAborted(RuntimeError):
-    """三连内部 fail-fast：某活动失败后中止其他活动（区别于用户取消）。"""
 
 
 class TripleParticipateFailed(RuntimeError):
@@ -901,17 +898,19 @@ def _run_action(
             logger.warning("参与失败：未找到活动类型 %s — %s", dynamic_id, exc)
             raise ValueError(f"未找到活动 {dynamic_id} 的类型信息，请先一键更新") from exc
         total_steps = participate_step_budget(lottery_type, dynamic_id=dynamic_id)
-        progress(step=0, total=total_steps, message="正在检查活动状态…", log_append="正在打开活动链接检查状态…")
+        progress(step=0, total=total_steps, message="正在检查活动状态…", log_append="正在打开活动链接检查状态…",
+                 result_patch={"dynamic_id": dynamic_id, "lottery_type": lottery_type})
         logger.info("开始参与活动 %s (%s)", dynamic_id, lottery_type)
 
         def on_step(step: int, total: int, message: str, _action_name: str) -> None:
-            _raise_if_cancelled(cancel_event)
+            if cancel_event and cancel_event.is_set():
+                raise ParticipationStopped("任务已取消")
             progress(step=step, total=total, message=message, log_append=message)
 
         account_uid = getattr(account_context, "uid", None)
         with BilibiliClient(account_context=account_context) as client:
             _raise_if_cancelled(cancel_event)
-            ensure_activity_participatable(
+            activity = ensure_activity_participatable(
                 client,
                 dynamic_id,
                 lottery_type_hint=lottery_type,
@@ -927,6 +926,8 @@ def _run_action(
                 account_context=account_context,
             )
 
+        if isinstance(activity, dict) and activity.get("activity_title"):
+            payload["activity_title"] = sanitize_log(str(activity["activity_title"]))
         if payload["status"] != "joined":
             return {
                 "ok": False, "message": payload["message"], "result": payload,
@@ -935,7 +936,7 @@ def _run_action(
 
         # 账号绑定任务不写共享 ActivityRow：账号态由 ParticipationRow(uid) 承载，
         # 写共享行会污染其他账号（见 SPEC 4.1）。
-        if account_uid is None:
+        if account_uid is None and not payload.get("receipt_incomplete"):
             mark_enriched_joined(dynamic_id)
             refresh_local_activity_statuses()
         logger.info("参与活动成功 %s", dynamic_id)
@@ -1062,9 +1063,9 @@ def _run_action(
             action_name: str = "",
         ) -> None:
             if cancel_event and cancel_event.is_set():
-                raise ValueError("任务已取消")
+                raise ParticipationStopped("任务已取消")
             if fail_fast_event.is_set():
-                raise TripleParticipateAborted("其他活动失败，本活动已停止")
+                raise ParticipationStopped("其他活动失败，本活动已停止")
             if dynamic_id not in progress_plan:
                 return
             with progress_lock:
@@ -1103,7 +1104,7 @@ def _run_action(
             if cancel_event and cancel_event.is_set():
                 raise ValueError("任务已取消")
             if fail_fast_event.is_set():
-                raise TripleParticipateAborted("其他活动失败，本活动已停止")
+                raise ParticipationStopped("其他活动失败，本活动已停止")
 
             dynamic_id = str(target.get("dynamic_id") or "")
             title = str(target.get("activity_title") or dynamic_id)
@@ -1123,7 +1124,7 @@ def _run_action(
                 if cancel_event and cancel_event.is_set():
                     raise ValueError("任务已取消")
                 if fail_fast_event.is_set():
-                    raise TripleParticipateAborted("其他活动失败，本活动已停止")
+                    raise ParticipationStopped("其他活动失败，本活动已停止")
 
                 def on_step(step: int, total: int, message: str, action_name: str) -> None:
                     _report_task_progress(dynamic_id, step, total, message, action_name)
@@ -1140,7 +1141,7 @@ def _run_action(
                 outcomes[dynamic_id] = payload
             if payload["status"] != "joined":
                 raise RuntimeError(payload["message"])
-            if account_uid is None:
+            if account_uid is None and not payload.get("receipt_incomplete"):
                 mark_enriched_joined(dynamic_id)
             with progress_lock:
                 task_states[dynamic_id] = str(payload.get("message") or "参与成功")
@@ -1148,7 +1149,7 @@ def _run_action(
             if plan_entry:
                 _, budget = plan_entry
                 task_step_progress[dynamic_id] = budget
-            _emit_triple_progress(log_append=f"{title}：参与成功")
+            _emit_triple_progress(log_append=f"{title}：{task_states[dynamic_id]}")
             return {
                 "dynamic_id": dynamic_id,
                 "activity_title": title,
@@ -1168,67 +1169,80 @@ def _run_action(
                 ): str(target.get("dynamic_id") or "")
                 for target in targets
             }
-            try:
-                for future in as_completed(future_to_id):
-                    dynamic_id = future_to_id[future]
-                    if cancel_event and cancel_event.is_set():
-                        raise ValueError("任务已取消")
-                    try:
-                        results.append(future.result())
-                    except TripleParticipateAborted:
-                        # 被 fail-fast 中止的活动：已由主失败路径标记，忽略
-                        continue
-                    except Exception as exc:
-                        # 内部失败：设置 fail-fast（不 set cancel_event），
-                        # 取消未开始的任务并抛出业务失败异常 → JobRunner 终态 error。
-                        # 已完成的活动摘要随异常携带（partial_failure 语义）。
+            failure = None
+            for future in as_completed(future_to_id):
+                if cancel_event and cancel_event.is_set():
+                    break
+                try:
+                    results.append(future.result())
+                except Exception as exc:
+                    if not (cancel_event and cancel_event.is_set()):
+                        failure = exc
+                        failed_id = future_to_id[future]
                         fail_fast_event.set()
                         with progress_lock:
-                            task_states[dynamic_id] = f"失败：{exc}"
-                        _mark_other_tasks_stopped(dynamic_id, reason="已停止（其他活动失败）")
-                        _emit_triple_progress(log_append=f"{dynamic_id}：失败")
-                        for pending in future_to_id:
-                            pending.cancel()
-                        # 等已发出的请求收口，再从各活动的真实回执生成摘要。
-                        wait([f for f in future_to_id if not f.cancelled()])
-                        completed_summary = []
-                        for target in targets:
-                            did = str(target.get("dynamic_id") or "")
-                            outcome = outcomes.get(did, {})
-                            started = task_executed_actions.get(did) or []
-                            if not outcome and not started:
-                                continue
-                            steps = [
-                                {"action": a.get("action"), "ok": a.get("ok"),
-                                 **({"detail": sanitize_log(a["detail"])} if a.get("detail") and not a.get("ok") else {}),
-                                 **({"extra": a["extra"]} if a.get("extra") else {})}
-                                for a in outcome.get("actions") or []
-                            ]
-                            if not outcome:
-                                steps = [{"action": name, "ok": None, "partial": True} for name in started]
-                            completed_summary.append({
-                                "dynamic_id": did,
-                                "activity_title": str(target.get("activity_title") or did),
-                                "lottery_type": str(target.get("lottery_type") or ""),
-                                "status": outcome.get("status", "failed"),
-                                "partial": outcome.get("status") != "joined",
-                                "outcome_unknown": outcome.get("outcome_unknown", not outcome),
-                                "actions": steps,
-                            })
-                        raise TripleParticipateFailed(
-                            f"三连参与失败（{dynamic_id}）：{exc}",
-                            completed=completed_summary,
-                            failed_dynamic_id=dynamic_id,
-                        ) from exc
-            finally:
-                if cancel_event and cancel_event.is_set():
-                    _mark_other_tasks_stopped("", reason="已取消")
-                    _emit_triple_progress()
+                            task_states[failed_id] = f"失败：{exc}"
+                        _mark_other_tasks_stopped(failed_id, reason="已停止（其他活动失败）")
+                        _emit_triple_progress(log_append=f"{failed_id}：失败")
+                    break
+            if failure or (cancel_event and cancel_event.is_set()):
+                for pending in future_to_id:
+                    pending.cancel()
 
-        refresh_local_activity_statuses()
+        # 线程池退出时已等齐在途请求。用户取消和业务失败都需要核对已发生的动作。
+        cancelled = cancel_event and cancel_event.is_set()
+        if failure or cancelled:
+            completed_summary = []
+            for target in targets:
+                did = str(target.get("dynamic_id") or "")
+                outcome = outcomes.get(did, {})
+                started = task_executed_actions.get(did) or []
+                if not outcome and not started:
+                    continue
+                steps = [
+                    {"action": a.get("action"), "ok": a.get("ok"),
+                     **({"detail": sanitize_log(a["detail"])} if a.get("detail") and not a.get("ok") else {}),
+                     **({"extra": a["extra"]} if a.get("extra") else {})}
+                    for a in outcome.get("actions") or []
+                ]
+                if not outcome:
+                    steps = [{"action": name, "ok": None, "partial": True} for name in started]
+                completed_summary.append({
+                    "dynamic_id": did,
+                    "activity_title": str(target.get("activity_title") or did),
+                    "lottery_type": str(target.get("lottery_type") or ""),
+                    "status": outcome.get("status", "failed"),
+                    "partial": outcome.get("status") != "joined",
+                    "outcome_unknown": outcome.get("outcome_unknown", not outcome),
+                    **({"receipt_incomplete": True} if outcome.get("receipt_incomplete") else {}),
+                    "actions": steps,
+                })
+            if cancelled:
+                _mark_other_tasks_stopped("", reason="已取消")
+                _emit_triple_progress()
+                return {
+                    "ok": False, "cancelled": True, "message": "任务已取消，已完成的操作不会撤销。",
+                    "result": {
+                        "targets": triple_target_items,
+                        "completed": completed_summary,
+                        "partial_failure": bool(completed_summary),
+                        "outcome_unknown": any(item["outcome_unknown"] for item in completed_summary),
+                        "receipt_incomplete": any(item.get("receipt_incomplete") for item in completed_summary),
+                    },
+                }
+            raise TripleParticipateFailed(
+                f"三连参与失败（{failed_id}）：{failure}",
+                completed=completed_summary,
+                failed_dynamic_id=failed_id,
+            ) from failure
+
+        incomplete = sum(bool(item["payload"].get("receipt_incomplete")) for item in results)
+        if account_uid is None and not incomplete:
+            refresh_local_activity_statuses()
         results.sort(key=lambda item: target_ids.index(item["dynamic_id"]))
         log_blocks = [format_participation_log(item["payload"]) for item in results]
-        message = f"三连参与完成：{len(results)} 个活动全部成功"
+        message = (f"{len(results)} 个活动已参与，{incomplete} 个本机参与记录保存未确认，请先核对，勿重复提交。"
+                   if incomplete else f"三连参与完成：{len(results)} 个活动全部成功")
         progress(step=total_steps, total=total_steps, message=message, log_append=message)
         logger.info("三连参与成功 count=%s", len(results))
         return {
@@ -1245,6 +1259,7 @@ def _run_action(
                 ],
                 "items": [item["payload"] for item in results],
                 "joined": len(results),
+                **({"receipt_incomplete": True} if incomplete else {}),
             },
             "log": "\n\n".join(log_blocks).strip(),
         }

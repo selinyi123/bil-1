@@ -18,6 +18,7 @@ from src.bilibili_auth import resolve_effective_uid
 from src.bilibili_login import LoginCancelledError
 from src.writer_lock import WriterLock, WriterLockBusy, writer_lock
 from src.job_store import (
+    compact_participation,
     finish_job,
     get_job,
     get_latest_job,
@@ -34,7 +35,7 @@ from src.log_span import log_event
 from web.actions import TripleParticipateFailed, run_action
 from web.event_hub import event_hub
 from src.log_redact import redact_obj
-from web.user_messages import JOB_ACTION_LABELS, friendly_error, sanitize_log
+from web.user_messages import JOB_ACTION_LABELS, format_participation_log, friendly_error, sanitize_log
 
 logger = get_logger("job")
 
@@ -134,6 +135,10 @@ class JobStatus:
             "error_kind": self.error_kind,
             "attention": job_attention(self.state, self.result),
         }
+
+
+def _is_disk_full(exc: Exception) -> bool:
+    return getattr(getattr(exc, "orig", exc), "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
 
 
 def _is_cancel_exception(exc: BaseException) -> bool:
@@ -599,7 +604,7 @@ class JobRunner:
         try:
             db_ok = finish_job(job_id, **receipt)
         except Exception as exc:
-            compact = getattr(getattr(exc, "orig", exc), "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+            compact = _is_disk_full(exc)
             # SQLite 异常可能包含整条回执和参数，日志只记类型。
             logger.error("任务记录写入失败 job_id=%s type=%s", job_id, type(exc).__name__)
 
@@ -610,12 +615,19 @@ class JobRunner:
                     db_ok, compact = True, False
                 elif row and row["state"] == "running":
                     if compact:
-                        # 页数不足时只记终态和风险提示，绝不重新执行平台动作。
+                        # 空间不足也尽量保留已确认的转发编号。只缩减本地回执。
                         flags = {"receipt_incomplete": True}
                         if has_unknown_outcome(result or {}):
                             flags["outcome_unknown"] = True
-                        receipt.update(message="本机记录不完整。" + message[:100], log_summary="", result=flags)
-                    db_ok = finish_job(job_id, **receipt)
+                        facts = compact_participation(result or {})
+                        receipt.update(message="本机记录不完整。" + message[:100], log_summary="", result={**facts, **flags})
+                    try:
+                        db_ok = finish_job(job_id, **receipt)
+                    except Exception as retry_error:
+                        if not compact or not facts or not _is_disk_full(retry_error):
+                            raise
+                        receipt["result"] = flags
+                        db_ok = finish_job(job_id, **receipt)
             except Exception as exc:
                 logger.error("任务记录仍未确认 job_id=%s type=%s", job_id, type(exc).__name__)
 
@@ -787,6 +799,25 @@ class JobRunner:
                     error_kind="cancelled",
                     started_mono=started_mono,
                 )
+            except TripleParticipateFailed as exc:
+                logger.warning("三连参与未完成 job_id=%s dynamic_id=%s", job_id, exc.failed_dynamic_id)
+                result = {
+                    **(self.get_status().result or {}),
+                    "partial_failure": True,
+                    "failed_dynamic_id": exc.failed_dynamic_id,
+                    "completed": exc.completed,
+                    "outcome_unknown": any(item.get("outcome_unknown") for item in exc.completed),
+                    "receipt_incomplete": any(item.get("receipt_incomplete") for item in exc.completed),
+                }
+                log = "\n\n".join(
+                    f"{item.get('activity_title') or item.get('dynamic_id')}\n{format_participation_log(item)}"
+                    for item in exc.completed
+                )
+                self._apply_terminal(
+                    job_id, state="error", message=friendly_error(exc),
+                    log=sanitize_log(log) or friendly_error(exc), result=result,
+                    error_kind="business_partial", started_mono=started_mono,
+                )
             except Exception as exc:
                 if (cancel_event and cancel_event.is_set()) or _is_cancel_exception(exc):
                     cancel_msg = str(exc) if _is_cancel_exception(exc) else "任务已取消"
@@ -806,20 +837,9 @@ class JobRunner:
                     current = self.get_status()
                     result = dict(current.result or {})
                     result["login_phase"] = "error"
-                elif isinstance(exc, TripleParticipateFailed):
-                    # 三连部分失败：保留已完成活动摘要（partial_failure 语义，
-                    # 外部副作用不可回滚，UI 需要知道哪些活动实际完成了）
-                    result = {
-                        "partial_failure": True,
-                        "failed_dynamic_id": exc.failed_dynamic_id,
-                        "completed": exc.completed,
-                        "outcome_unknown": any(item.get("outcome_unknown") for item in exc.completed),
-                    }
                 # error_kind 区分业务部分失败与内部程序异常（避免污染内部错误统计）
                 if isinstance(exc, (JobIdentityMismatch, AccountContextUnavailable)):
                     error_kind = "identity"
-                elif isinstance(exc, TripleParticipateFailed):
-                    error_kind = "business_partial"
                 else:
                     error_kind = "internal"
                 self._apply_terminal(

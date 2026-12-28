@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -12,6 +15,7 @@ from src.account_context import AccountContext
 from src.bilibili_client import WriteOutcomeUnknown
 from src.clear_follows import clear_follows
 from src.config_files import save_config_json
+from src.db.engine import get_engine
 from src.db.models import ParticipationActionRow
 from src.db.session import session_scope
 from src.lottery_api import DYNAMIC_DETAIL_URL, LOTTERY_NOTICE_URL
@@ -106,7 +110,9 @@ class Platform:
 
 @pytest.fixture
 def platform(isolated_home, monkeypatch):
-    monkeypatch.setattr(time, "sleep", lambda _: None)
+    clock = SimpleNamespace(time=time.time, sleep=lambda _: None)
+    monkeypatch.setattr(actions, "time", clock)
+    monkeypatch.setattr("src.participation.time", clock)
     monkeypatch.setattr("src.user_data.get_active_uid", lambda: 42)
     save_config_json("participate_enhance.json", {"partition": {"enabled": True, "name": "临时"}})
     return Platform()
@@ -117,6 +123,247 @@ def join(platform, kind="转发抽奖", **kwargs):
         platform, dynamic_id=SOURCE, lottery_type=kind, action_text="测试",
         account_uid=platform.login_uid, **kwargs,
     )
+
+
+def reject_participation_commit():
+    with get_engine().begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TRIGGER reject_receipt BEFORE INSERT ON participations
+            BEGIN SELECT RAISE(ABORT, 'private-db-error'); END
+        """)
+
+
+def test_local_rollback_preserves_external_receipts(platform, caplog):
+    reject_participation_commit()
+    result = join(platform)
+    assert platform.writes == ["repost", "comment"]
+    assert result.status == "joined"
+    assert result.to_dict()["receipt_incomplete"] is True
+    assert "本机" in result.message
+    assert result.actions[3].extra["created_dynamic_id"] == FORWARD
+    assert "private-db-error" not in str(result.to_dict()) + caplog.text
+    assert not load_action_entries_for_uid("42")
+    assert SOURCE not in load_participations_for_uid("42")
+    with get_engine().connect() as conn:
+        assert not conn.exec_driver_sql("SELECT 1 FROM cleanup_ownership").all()
+
+
+def test_cli_reports_local_rollback_with_confirmed_platform_result(platform, monkeypatch, capsys):
+    from scripts import participate
+    from src.activity_store import replace_all_activities
+
+    replace_all_activities([{"dynamic_id": SOURCE, "lottery_type": "转发抽奖", "activity_status": "未参加"}])
+    reject_participation_commit()
+    monkeypatch.setattr(participate, "BilibiliClient", lambda: nullcontext(platform))
+    monkeypatch.setattr("sys.argv", ["participate.py", SOURCE])
+    assert participate.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "joined" and result["receipt_incomplete"]
+    assert result["actions"][3]["extra"]["created_dynamic_id"] == FORWARD
+    assert platform.writes == ["repost", "comment"]
+    assert not load_action_entries_for_uid("42")
+
+
+@pytest.fixture
+def participation_runner(platform, monkeypatch):
+    from web.job_runner import JobRunner
+
+    def client(*, account_context):
+        assert account_context == platform.account_context
+        return nullcontext(platform)
+
+    target = {"dynamic_id": SOURCE, "lottery_type": "转发抽奖", "activity_title": "回执测试"}
+    monkeypatch.setattr("web.job_runner.resolve_effective_uid", lambda: platform.login_uid)
+    monkeypatch.setattr("web.job_runner.capture_current_account_context", lambda expected_uid: platform.account_context)
+    monkeypatch.setattr("web.actions.BilibiliClient", client)
+    monkeypatch.setattr("web.actions.ensure_activity_participatable", lambda *a, **kw: None)
+    monkeypatch.setattr("web.actions.lookup_lottery_type", lambda did: target["lottery_type"])
+    monkeypatch.setattr("web.actions.pick_triple_participate_targets", lambda **kw: [target])
+    return JobRunner()
+
+
+def run_participation(runner, action):
+    job_id = runner.try_start(action, {"dynamic_id": SOURCE}, account_uid="42")
+    assert job_id
+    return runner.wait_until_terminal(job_id, timeout_sec=10, initial_delay_sec=0, poll_interval_sec=0.05)
+
+
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+def test_confirmed_actions_survive_ledger_failure_and_restart(platform, participation_runner, action):
+    from web.job_runner import JobRunner
+
+    reject_participation_commit()
+    job = run_participation(participation_runner, action)
+    for status in (job, JobRunner().resolve_job_status(job.id)):
+        assert status.state == "success"
+        assert status.to_dict()["attention"] == "incomplete"
+        assert status.result["receipt_incomplete"] is True
+        assert "本机" in status.message and "private-db-error" not in str(status.to_dict())
+        item = status.result if action == "participate" else status.result["items"][0]
+        assert item["dynamic_id"] == SOURCE and item["status"] == "joined"
+        assert item["receipt_incomplete"] and not item.get("outcome_unknown")
+        assert item["actions"][3]["extra"]["created_dynamic_id"] == FORWARD
+        assert "五项操作均已完成" not in status.log
+        assert "○ 点赞" in status.log and "✓ 转发" in status.log
+    assert platform.writes == ["repost", "comment"]
+    assert SOURCE not in load_participations_for_uid("42")
+
+
+def test_full_database_can_keep_verified_steps_without_replaying(platform, participation_runner):
+    from sqlalchemy import event
+    from web.job_runner import JobRunner
+
+    errors = []
+
+    def limit_pages(conn, *_):
+        count = conn.execute("PRAGMA page_count").fetchone()[0]
+        conn.execute(f"PRAGMA max_page_count={count}")
+
+    def capture(error):
+        errors.append(error.original_exception.sqlite_errorname)
+
+    platform.comment = {"code": -1, "message": "评论未完成" * 1600}
+    engine = get_engine()
+    event.listen(engine, "checkout", limit_pages)
+    event.listen(engine, "handle_error", capture)
+    try:
+        job = run_participation(participation_runner, "participate")
+        stored = JobRunner().resolve_job_status(job.id)
+        assert errors.count("SQLITE_FULL") >= 2
+        assert platform.writes == ["repost", "comment"]
+        assert stored.state == "error" and stored.to_dict()["attention"] == "incomplete"
+        assert stored.result["dynamic_id"] == SOURCE
+        assert stored.result["actions"][3]["extra"]["created_dynamic_id"] == FORWARD
+        assert stored.result["actions"][4]["ok"] is False
+        assert not load_action_entries_for_uid("42")
+    finally:
+        event.remove(engine, "checkout", limit_pages)
+        event.remove(engine, "handle_error", capture)
+
+
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+def test_target_is_on_disk_before_external_write(platform, participation_runner, action):
+    from src.job_store import get_job
+
+    post = platform.post_form
+    rows = []
+
+    def observe(*args, **kwargs):
+        rows.append(get_job(participation_runner.get_status().id))
+        return post(*args, **kwargs)
+
+    platform.post_form = observe
+    job = run_participation(participation_runner, action)
+    assert job.state == "success" and len(rows) == 2
+    before = rows[0]
+    assert before["state"] == "running" and before["account_uid"] == "42"
+    result = before["result"]
+    planned = result if action == "participate" else result["targets"][0]
+    assert planned["dynamic_id"] == SOURCE and "actions" not in planned and "status" not in planned
+
+
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+def test_bound_job_keeps_joined_state_account_local(participation_runner, action):
+    from src.activity_store import load_activities, replace_all_activities
+    from web.activity_service import pick_triple_participate_targets
+
+    replace_all_activities([{
+        "dynamic_id": SOURCE, "lottery_type": "转发抽奖", "lottery_time": 4_100_000_000,
+        "draw_status": "active", "activity_status": "未参加", "status_classified": True,
+    }])
+    job = run_participation(participation_runner, action)
+    assert job.state == "success" and not job.to_dict()["attention"]
+    assert SOURCE in load_participations_for_uid("42")
+    assert load_activities()[0]["activity_status"] == "未参加"
+    assert not pick_triple_participate_targets(viewer_uid="42")
+    assert pick_triple_participate_targets(viewer_uid="43")[0]["dynamic_id"] == SOURCE
+
+
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+def test_comment_timeout_and_local_rollback_remain_distinct(platform, participation_runner, action):
+    from web.job_runner import JobRunner
+
+    platform.comment = WriteOutcomeUnknown("写入结果未知")
+    with get_engine().begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TRIGGER reject_steps BEFORE INSERT ON participation_actions
+            BEGIN SELECT RAISE(ABORT, 'private-db-error'); END
+        """)
+    job = run_participation(participation_runner, action)
+    assert platform.writes == ["repost", "comment"]
+    for status in (job, JobRunner().resolve_job_status(job.id)):
+        assert status.state == "error" and status.error_kind == "business_partial"
+        assert status.to_dict()["attention"] == "unknown" and "本机" in status.message
+        assert "TripleParticipateFailed" not in status.log
+        assert "✓ 转发" in status.log and "? 评论" in status.log
+        assert status.result["receipt_incomplete"] and status.result["outcome_unknown"]
+        item = status.result if action == "participate" else status.result["completed"][0]
+        assert item["receipt_incomplete"] and item["status"] == "failed"
+        assert item["actions"][3]["extra"]["created_dynamic_id"] == FORWARD
+        assert item["actions"][4]["extra"]["outcome_unknown"]
+    assert not load_action_entries_for_uid("42")
+
+
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+@pytest.mark.parametrize("kind", ["转发抽奖", "预约抽奖"])
+def test_cancel_after_platform_confirmation_preserves_steps(platform, participation_runner, monkeypatch, action, kind):
+    from web.job_runner import JobRunner
+
+    is_reserve = kind == "预约抽奖"
+    if is_reserve:
+        platform.relation = {"code": 0, "data": {"attribute": 0}}
+        monkeypatch.setattr("web.actions.lookup_lottery_type", lambda did: kind)
+        monkeypatch.setattr("web.actions.pick_triple_participate_targets",
+                            lambda **kw: [{"dynamic_id": SOURCE, "lottery_type": kind}])
+    post = platform.post_form
+
+    def cancel_on_reply(*args, **kwargs):
+        reply = post(*args, **kwargs)
+        assert participation_runner.cancel()
+        return reply
+
+    platform.post_form = cancel_on_reply
+    job = run_participation(participation_runner, action)
+    assert platform.writes == (["follow", "move"] if is_reserve else ["repost"])
+    entry, = load_action_entries_for_uid("42")
+    for status in (job, JobRunner().resolve_job_status(job.id)):
+        assert status.state == status.error_kind == "cancelled"
+        assert status.result and status.to_dict()["attention"] == "partial"
+        item = status.result if action == "participate" else status.result["completed"][0]
+        assert item["dynamic_id"] == SOURCE and not item.get("outcome_unknown")
+        assert [step["action"] for step in item["actions"]] == [step["action"] for step in entry["actions"]]
+        last = item["actions"][-1]
+        assert last["ok"] is True
+        assert last["extra"]["newly_followed"] if is_reserve else last["extra"]["created_dynamic_id"] == FORWARD
+    assert SOURCE not in load_participations_for_uid("42")
+
+
+def test_cancel_in_flight_waits_for_all_three_repost_receipts(platform, participation_runner, monkeypatch):
+    from web.job_runner import JobRunner
+
+    ids = [str(int(SOURCE) + i) for i in range(3)]
+    targets = [{"dynamic_id": did, "lottery_type": "转发抽奖"} for did in ids]
+    monkeypatch.setattr("web.actions.pick_triple_participate_targets", lambda **kw: targets)
+    all_sent = threading.Barrier(3, action=participation_runner.cancel, timeout=5)
+    post = platform.post_form
+
+    def confirm_together(url, data, **kwargs):
+        post(url, data, **kwargs)
+        assert url == actions.REPOST_URL
+        all_sent.wait()
+        return {"code": 0, "data": {"dynamic_id_str": "2" + data["dynamic_id"][1:]}}
+
+    platform.post_form = confirm_together
+    job = run_participation(participation_runner, "participate_triple")
+    assert platform.writes == ["repost"] * 3
+    assert job.state == "cancelled" and not load_participations_for_uid("42")
+    saved = JobRunner().resolve_job_status(job.id).result
+    completed = saved["completed"]
+    assert sorted(row["dynamic_id"] for row in completed) == ids
+    assert [row["dynamic_id"] for row in completed] == [target["dynamic_id"] for target in saved["targets"]]
+    for row in completed:
+        assert row["actions"][-1]["extra"]["created_dynamic_id"] == "2" + row["dynamic_id"][1:]
+        assert not row["outcome_unknown"]
 
 
 @pytest.mark.parametrize("kind", ["转发抽奖", "预约抽奖"])
@@ -205,6 +452,32 @@ def test_malformed_favorite_blocks_only_the_favorite(platform):
     result = join(platform)
     assert result.status == "failed" and platform.writes == ["repost", "comment"]
     assert result.actions[2].extra["state_unknown"]
+
+
+@pytest.mark.parametrize("kind,skipped", [
+    ("转发抽奖", ["like", "follow", "favorite", "repost"]),
+    ("预约抽奖", ["follow", "reserve"]),
+])
+def test_steps_distinguish_skips_from_new_writes(platform, kind, skipped):
+    platform.notice["reposted"] = True
+    platform.reserve["button"]["status"] = 2
+    result = join(platform, kind)
+    assert result.status == "joined"
+    assert platform.writes == (["comment"] if kind == "转发抽奖" else [])
+    actions = result.to_dict()["actions"]
+    assert [a["action"] for a in actions if a.get("extra", {}).get("skipped")] == skipped
+    assert all(a["ok"] for a in actions)
+    assert f"跳过 {len(skipped)} 项" in result.message
+
+
+def test_compact_interact_receipt_keeps_optional_comment_distinct(platform):
+    from src.job_store import compact_participation
+
+    platform.comment = {"code": 12078, "message": "评论受限"}
+    result = join(platform, "互动抽奖")
+    assert result.status == "joined"
+    step = compact_participation(result.to_dict())["actions"][-1]
+    assert step == {"action": "comment", "ok": False, "extra": {"optional": True}}
 
 
 def test_explicit_negative_flags_still_allow_writes(platform):

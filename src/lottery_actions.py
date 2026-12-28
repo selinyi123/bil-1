@@ -454,7 +454,7 @@ def favorite_dynamic(
     if favorited is None:
         return unconfirmed_state("favorite")
     if favorited:
-        return ActionResult("favorite", True, "已收藏，跳过")
+        return ActionResult("favorite", True, "已收藏，跳过", {"skipped": True})
 
     payload = client.post_json(
         COSMO_SIMPLE_ACTION_URL,
@@ -675,7 +675,7 @@ def execute_full_participation(
     if context.liked is None:
         actions.append(unconfirmed_state("like"))
     elif context.liked:
-        actions.append(ActionResult("like", True, "已点赞，跳过"))
+        actions.append(ActionResult("like", True, "已点赞，跳过", {"skipped": True}))
     else:
         actions.append(like_dynamic(client, dynamic_id=dynamic_id, csrf=csrf, referer=context.referer))
     _action_sleep()
@@ -684,18 +684,18 @@ def execute_full_participation(
     if context.followed is None:
         actions.append(unconfirmed_state("follow"))
     elif context.followed:
-        actions.append(ActionResult("follow", True, f"uid={context.sender_uid} 已关注，跳过"))
+        actions.append(ActionResult("follow", True, f"uid={context.sender_uid} 已关注，跳过", {"skipped": True}))
     else:
         actions.append(follow_user(client, uid=context.sender_uid, csrf=csrf, referer=context.referer))
     _action_sleep()
 
     report_step(3, "favorite")
     if not context.favorite_available:
-        actions.append(ActionResult("favorite", True, "无收藏入口，跳过"))
+        actions.append(ActionResult("favorite", True, "无收藏入口，跳过", {"skipped": True}))
     elif context.favorited is None:
         actions.append(unconfirmed_state("favorite"))
     elif context.favorited:
-        actions.append(ActionResult("favorite", True, "已收藏，跳过"))
+        actions.append(ActionResult("favorite", True, "已收藏，跳过", {"skipped": True}))
     else:
         actions.append(
             favorite_dynamic(client, dynamic_id=dynamic_id, csrf=csrf, referer=context.referer)
@@ -706,7 +706,7 @@ def execute_full_participation(
     if context.reposted is None:
         actions.append(unconfirmed_state("repost"))
     elif context.reposted:
-        actions.append(ActionResult("repost", True, "已转发，跳过"))
+        actions.append(ActionResult("repost", True, "已转发，跳过", {"skipped": True}))
     else:
         repost_content, repost_ctrl = assemble_repost_content(
             text,
@@ -730,7 +730,7 @@ def execute_full_participation(
     if context.commented is None:
         actions.append(unconfirmed_state("comment"))
     elif context.commented:
-        actions.append(ActionResult("comment", True, "已评论，跳过"))
+        actions.append(ActionResult("comment", True, "已评论，跳过", {"skipped": True}))
     else:
         actions.append(
             comment_dynamic(

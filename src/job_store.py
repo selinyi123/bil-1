@@ -12,6 +12,7 @@ from src.db.json_cols import dumps_json, loads_json
 from src.db.models import JobRow
 from src.db.session import session_scope
 from src.secrets_inventory import is_sanitize_secret_key
+from src.sources.common import is_valid_dynamic_id
 
 LOG_SUMMARY_MAX_BYTES = 16 * 1024
 RESULT_JSON_MAX_BYTES = 64 * 1024
@@ -102,6 +103,54 @@ def job_attention(state: str, result: dict[str, Any] | None) -> str:
     return ""
 
 
+def _activity_receipt(row: dict[str, Any]) -> dict[str, Any]:
+    """超出记录上限时仅保留核对依据，丢弃文案、上下文与自由文本。"""
+    source = row.get("dynamic_id")
+    if not isinstance(source, str) or not is_valid_dynamic_id(source):
+        return {}
+    item: dict[str, Any] = {"dynamic_id": source.strip()}
+    for key in ("lottery_type", "status"):
+        if isinstance(row.get(key), str):
+            item[key] = row[key][:24]
+    for key in ("partial", "receipt_incomplete", "outcome_unknown"):
+        if row.get(key):
+            item[key] = True
+    if not isinstance(row.get("actions"), list):
+        return item
+    steps = []
+    for action in row["actions"][:5]:
+        if not isinstance(action, dict) or not isinstance(action.get("action"), str):
+            continue
+        ok = action.get("ok")
+        step: dict[str, Any] = {"action": action["action"][:16], "ok": ok if isinstance(ok, bool) else None}
+        if action.get("partial"):
+            step["partial"] = True
+        extra = action.get("extra")
+        if isinstance(extra, dict):
+            flags = ("skipped", "optional", "state_unknown", "outcome_unknown", "ownership_unknown",
+                     "newly_followed", "partitioned")
+            facts: dict[str, Any] = {k: extra[k] for k in flags if isinstance(extra.get(k), bool)}
+            created = extra.get("created_dynamic_id")
+            if isinstance(created, str) and is_valid_dynamic_id(created) and created.strip() != item["dynamic_id"]:
+                facts["created_dynamic_id"] = created.strip()
+            if facts:
+                step["extra"] = facts
+        steps.append(step)
+    item["actions"] = steps
+    return item
+
+
+def compact_participation(result: dict[str, Any]) -> dict[str, Any]:
+    summary = _activity_receipt(result)
+    for key in ("targets", "completed", "items"):
+        rows = result.get(key)
+        if isinstance(rows, list):
+            receipts = [_activity_receipt(row) for row in rows[:3] if isinstance(row, dict)]
+            if any(receipts):
+                summary[key] = list(filter(None, receipts))
+    return summary
+
+
 def dumps_result_json(result: dict[str, Any] | None) -> str | None:
     if result is None:
         return None
@@ -115,6 +164,7 @@ def dumps_result_json(result: dict[str, Any] | None) -> str | None:
                  "partial_failure", "failed_dynamic_id", "partial", "sources_failed", "ack_failed",
                  "dm_incomplete", "delivery_unconfirmed", "source_id", "receipt_incomplete")
     slim: dict[str, Any] = {"_truncated": True, "keys": sorted(str(k)[:64] for k in result)[:50]}
+    slim.update(compact_participation(result))
     for key in keep_keys:
         value = result.get(key)
         if isinstance(value, (int, float, str)):

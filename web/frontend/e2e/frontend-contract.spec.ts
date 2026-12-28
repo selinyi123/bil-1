@@ -13,6 +13,7 @@ async function openSources(page: import("@playwright/test").Page) {
 
 test.describe("Frontend contract safety", () => {
   test("a missing write receipt shows confirmed steps without a retry button", async ({ page, request }) => {
+    await page.clock.install();
     await setE2EState(request, { account: "logged_in", llm: "ready" });
     await page.addInitScript(() => {
       Object.defineProperty(window, "EventSource", { value: undefined, configurable: true });
@@ -46,6 +47,14 @@ test.describe("Frontend contract safety", () => {
     await expect(page.locator("#job-result-body")).toContainText("评论待核实");
     await expect(page.locator("#job-result-hint")).toContainText("B 站");
     await expect(page.locator("#job-result-actions [data-failure-action='retry']")).toHaveCount(0);
+    const source = page.locator("#job-result-body").getByRole("link", { name: /原动态/ });
+    await page.mouse.move(0, 0);
+    await source.focus();
+    await page.clock.runFor(4000);
+    await expect(source).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.clock.runFor(4000);
+    await expect(page.locator("#job-result-banner")).toBeHidden();
   });
 
   test("cleanup preview keeps manual follows and sends an explicit dry run", async ({ page, request }) => {

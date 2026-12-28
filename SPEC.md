@@ -81,7 +81,9 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 - 按 like、follow、favorite、repost、comment 的顺序记录动作。状态不明时跳过对应写入并记录 `state_unknown`。评论最多读取三页，未到末页且未找到匹配时保留未知。
 - 非幂等 POST 只在平台明确拒绝的限流业务码（-352、-509）下执行单请求退避。网络异常、跳转、HTTP 错误、损坏回包或无有效业务码时停止重发并提示核实。
 - `record_participation_outcome_unlocked` 在一个事务内保存动作、清理依据、账号参与结果及适用的活动更新。后续失败或取消也保留已取得的动作证据。
-- 三连：`fail_fast_event`（内部失败）与 `cancel_event`（用户取消）分离；失败终态 `error`（`error_kind=business_partial`），`partial_failure` 结果携带已完成活动摘要 + 已开始动作（partial:true）。
+- 三连的 `fail_fast_event` 只处理本批业务失败，`cancel_event` 只代表用户取消。两种情况都先等在途请求返回，分别以 `error`（`business_partial`）和 `cancelled` 收口。已开始但未取得回执的步骤只能记为 `ok=null, partial=true`。绑定账号的三连完成后与单条一致，不能用当前活跃账号的参与状态回写共享活动库。
+- `ActionResult.extra.skipped` 表示已满足或无需操作而跳过的步骤，`extra.optional` 表示互动抽奖允许的评论限制。即使省略了说明原文，仍按这些标记展示结果。转发抽奖仍要求评论成功。
+- 平台动作与 SQLite 提交分别确认。参与台账事务失败时原事务回滚，`ParticipateResult` 保持实际动作和参与判定，并返回 `receipt_incomplete=true`。任务回执只供核对，没有清理授权，不回填台账、不重复参与、不改变下一任务的执行策略。
 - `ActionResult.extra` 区分已创建的 `created_dynamic_id`、成功但缺 ID 的 `ownership_unknown`、已发出但回执不确定的 `outcome_unknown`。预约和五连共用关注逻辑，只有本次新建且移入分区成功才记录取关依据。
 
 ### 4.3 数据源与发现
@@ -105,6 +107,8 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   `error_kind` 增加 `identity` 分类。
 - 服务启动时先取得同一把写者锁，再标记中断任务和清理超过七天的终态记录。其他写者仍在运行时不接管。
 - 控制台与 MCP 按任务回执编号查询 `GET /api/jobs/{job_id}`，取二维码和取消操作带 `job_id`。历史列表 `GET /api/jobs/recent` 默认 30 条，最多 50 条，仅返回摘要。当前任务发生变化时，仍按原编号核实结果。
+- 在执行步骤前用现有进度记录保存单条 `dynamic_id` 或三连 `targets`。计划和进度都不能证明动作已执行。单条回执读取 `result.actions`，三连读取 `result.items` 或 `result.completed`。活动 ID 与转发 ID 以字符串传输。若平台结果未知与本机保存异常并存，保留两个标记，`attention` 优先为 `unknown`。
+- 超过 `RESULT_JSON_MAX_BYTES` 上限后用 `compact_participation` 保留编号、参与判定、动作和风险标记。SQLite 空间不足时尝试只保存关键事实，仍无法写入时只留终态与风险标记。若数据库完全不可写，内存回执仅在当前任务槽中可见，重启只能以已落盘记录为准。
 - 手动任务的 `expected_uid`、三连的 `expected_dynamic_ids`、清理的 `expected_partition` 都是可选核对条件。服务端独立确定身份、候选与分区。核对失败时拒绝执行，界面不自动重发。
 - **Job 身份策略（`web/job_runner.JOB_IDENTITY_POLICY`）**：每个 action 必须显式登记，
   未登记者默认按 `bound` 处理并要求 `account_uid`——新增 action 忘了登记会被拒绝启动，
@@ -334,7 +338,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 |---|---|---|---|
 | 9 | 外部写入缺少回执时不自动重发，区分未执行和已发出待核实 | `BilibiliClient._post`、`ActionResult.extra` | `test_write_outcome.py`、`test_participation_edges.py` |
 | 10 | 清理只能按账号和已核验的归属操作，日志裁剪不能改变归属 | `cleanup_ownership.record_ownership`、`clear_follows` | `test_clear_follows.py`、`test_participation_edges.py`、`test_clear_follows_partition.py` |
-| 11 | 完整成功、降级成功、业务部分失败、取消、内部失败、网络失败、结果未知必须结构化表达，**不得依赖中文 message 判定** | `JobStatus.error_kind` | `test_auto_scheduler.py` |
+| 11 | 完整成功、降级成功、业务部分失败、取消、内部失败、网络失败、结果未知必须结构化表达，**不得依赖中文 message 判定** | `JobStatus.error_kind`、`job_attention`、`ActionResult.extra` | `test_auto_scheduler.py`、`test_participation_edges.py`、`test_job_events_publish.py`、`test_job_store.py` |
 | 12 | secret 不进 URL 异常、日志、SSE、诊断、前端 storage 或普通响应；Windows 写盘权限失败不得静默 | `log_redact` / `secrets_inventory` / `config_health` | `test_log_redact.py` |
 | 13 | 代码版本、更新 API、Release、installer、构建产物与测试指向同一 SSOT | `app_paths.__version__`、`update_check.GITHUB_REPO` | `test_update_check.py` |
 

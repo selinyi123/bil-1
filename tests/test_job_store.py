@@ -24,6 +24,33 @@ from src.job_store import (
 )
 
 
+@pytest.mark.parametrize("key", ["single", "completed", "items"])
+def test_oversized_participation_keeps_only_bounded_action_facts(isolated_home, key):
+    from src.job_store import RESULT_JSON_MAX_BYTES
+
+    large = "一" * RESULT_JSON_MAX_BYTES
+    source, copy = "1100000000000000001", "1100000000000000002"
+    row = {"dynamic_id": source, "lottery_type": "转发抽奖", "status": "failed",
+           "action_text": large, "outcome_unknown": True, "receipt_incomplete": True, "actions": [
+               {"action": "follow", "ok": True, "extra": {"skipped": True}},
+               {"action": "repost", "ok": True, "detail": large, "extra": {"created_dynamic_id": copy}},
+               {"action": "comment", "ok": False, "extra": {"outcome_unknown": True, "junk": large}},
+           ]}
+    result = row if key == "single" else {key: [row], "receipt_incomplete": True}
+    job = insert_running_job(action="participate" if key == "single" else "participate_triple",
+                             label="参与", source="ui", account_uid=42, params={})
+    assert finish_job(job, state="error", message="完成", log_summary="", result=result)
+    saved = get_job(job)["result"]
+    assert saved["_truncated"] and saved["outcome_unknown"] and saved["receipt_incomplete"]
+    item = saved if key == "single" else saved[key][0]
+    assert item["dynamic_id"] == source and item["status"] == "failed"
+    assert item["lottery_type"] == "转发抽奖" and item["receipt_incomplete"]
+    assert item["actions"][0]["extra"]["skipped"] is True
+    assert item["actions"][1]["extra"]["created_dynamic_id"] == copy
+    assert item["actions"][2]["extra"] == {"outcome_unknown": True}
+    assert "action_text" not in item and len(str(saved).encode("utf-8")) < RESULT_JSON_MAX_BYTES
+
+
 def test_schema_version_is_v6(isolated_home: Path) -> None:
     _ = isolated_home
     assert SCHEMA_VERSION == 6
