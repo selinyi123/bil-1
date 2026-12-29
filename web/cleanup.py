@@ -113,6 +113,7 @@ def run_cleanup(
                 "delete_dynamic": plan.delete_dynamic, "unfollow": plan.unfollow, "max_days": plan.max_days,
                 "deleted": counts["delete"], "unfollowed": counts["unfollow"], "failed": counts["failed"],
                 "receipt_incomplete": bool(counts["incomplete"]), "outcome_unknown": bool(counts["unknown"]),
+                "unknown_count": counts["unknown"],
                 "items": [*recorded, pending], "item_count": done + 1, "_truncated": done > len(recorded),
             },
         )

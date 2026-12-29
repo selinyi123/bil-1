@@ -156,7 +156,7 @@ def compact_cleanup(result: dict[str, Any], *, budget: int = RESULT_JSON_MAX_BYT
     fields = (
         "account_uid", "partition_name", "partition_tagid", "preview_job_id",
         "dry_run", "delete_dynamic", "unfollow", "max_days", "blocked_reason", "partial", "incomplete_source", "cancelled",
-        "failed", "deleted", "unfollowed", "skipped", "outcome_unknown", "partial_failure", "receipt_incomplete",
+        "failed", "deleted", "unfollowed", "skipped", "outcome_unknown", "unknown_count", "partial_failure", "receipt_incomplete",
     )
     slim: dict[str, Any] = {"_truncated": True, "items": [], "added": [], "removed": []}
     for key in fields:
@@ -356,7 +356,22 @@ def interrupted_cleanup(result: dict[str, Any] | None) -> dict[str, Any] | None:
     if items == result["items"]:
         return result
     failed = result.get("failed")
-    return dict(result, items=items, outcome_unknown=True, failed=failed + 1 if type(failed) is int else 1)
+    updated = dict(result, items=items, outcome_unknown=True, failed=failed + 1 if type(failed) is int else 1)
+    if type(result.get("unknown_count")) is int:
+        updated["unknown_count"] += 1
+    return updated
+
+
+def _interrupted_cleanup_message(data: dict[str, Any], total: int) -> str:
+    summary = f"清理中断。已确认删除 {data.get('deleted', 0)} 条转发，取关 {data.get('unfollowed', 0)} 人"
+    failed, unknown, started = data.get("failed"), data.get("unknown_count"), data.get("item_count")
+    if type(unknown) is int and type(failed) is int and 0 < unknown <= failed:
+        if failed > unknown:
+            summary += f"，{failed - unknown} 项失败"
+        summary += f"，{unknown} 项待核实"
+    if type(started) is int and 0 < started < total:
+        summary += f"，{total - started} 项未执行"
+    return summary + "。中断时的请求可能已发出，请先到 B 站核实。"
 
 
 def mark_interrupted_running(
@@ -374,10 +389,7 @@ def mark_interrupted_running(
                 data = interrupted_cleanup(loads_json(row.result_json))
                 if data and data.get("outcome_unknown"):
                     row.result_json = dumps_result_json(data)
-                    row.message = (
-                        f"清理中断。已确认删除 {data.get('deleted', 0)} 条转发，取关 {data.get('unfollowed', 0)} 人。"
-                        "最后一项可能已发出，请先到 B 站核实。"
-                    )
+                    row.message = _interrupted_cleanup_message(data, row.progress_total or 0)
             row.error_kind = "interrupted"
             row.finished_at = ts
             session.add(row)

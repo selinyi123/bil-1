@@ -298,6 +298,7 @@ def test_first_result_and_current_target_survive_an_interrupted_batch(cleanup_ap
     detail = after.resolve_job_status(other).to_dict()
     assert detail["state"] == "interrupted" and detail["attention"] == "unknown"
     assert "取关 1 人" in detail["message"] and detail["result"]["failed"] == 1
+    assert "1 项待核实" in detail["message"] and "未执行" not in detail["message"]
     assert {(row["uid"], row["status"]) for row in detail["result"]["items"]} == {
         ("81", "confirmed"), ("82", "unknown"),
     }
@@ -372,6 +373,7 @@ def test_large_cleanup_checkpoints_preserve_uncertainty_until_terminal(
     assert platform.writes == [("unfollow", str(uid)) for uid in platform.members]
     checkpoint, = checkpoints
     assert checkpoint["item_count"] == 130 and checkpoint["failed"] == 129
+    assert checkpoint["unknown_count"] == 1
     assert checkpoint["_truncated"] and len(checkpoint["items"]) == 128
     assert checkpoint["items"][-1]["uid"] == "1130" and checkpoint["items"][-1]["status"] == "pending"
     assert any(row["uid"] == "1001" and row["status"] == "unknown" for row in checkpoint["items"])
@@ -380,3 +382,21 @@ def test_large_cleanup_checkpoints_preserve_uncertainty_until_terminal(
     assert terminal["result"]["unfollowed"] == 1 and terminal["result"]["failed"] == 129
     updates = [data for kind, data in events if kind == "job.progress"]
     assert len(updates) >= 130 and all("result" not in data for data in updates)
+
+
+def test_interruption_totals_are_independent_of_retained_detail_count(isolated_home):
+    from src.job_store import get_job, insert_running_job, mark_interrupted_running, update_job_progress
+
+    job_id = insert_running_job(action="clear_follows", label="执行清理", source="ui", params={}, account_uid=42)
+    items = [{"action": "unfollow", "uid": str(1001 + i), "status": "unknown"} for i in range(127)]
+    items.append({"action": "unfollow", "uid": "5001", "status": "pending"})
+    checkpoint = {
+        "partition_tagid": "7", "items": items, "_truncated": True, "item_count": 330,
+        "failed": 329, "unknown_count": 201, "outcome_unknown": True,
+    }
+    update_job_progress(job_id, step=329, total=400, message="清理中", log_summary="", result=checkpoint)
+    assert mark_interrupted_running() == 1
+    detail = get_job(job_id)
+    assert detail["result"]["unknown_count"] == 202
+    assert detail["result"]["failed"] == 330
+    assert all(part in detail["message"] for part in ("128 项失败", "202 项待核实", "70 项未执行"))
