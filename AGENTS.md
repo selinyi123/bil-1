@@ -85,21 +85,14 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 
 ## Conventions（必须遵守）
 
-- **清理/删除类操作**　默认 `dry_run=True`。按账号从 `cleanup_ownership` 核对新建转发 ID 或新增关注及分区。旧源 ID 仅限迁移时有证据且完整扫描后同源唯一的转发。白名单同时保护删除与取关。
+- **清理/删除类操作**　清理默认 `dry_run=True`。执行必须消费本进程最新的完整预演，按账号、分区、选项和 `cleanup_ownership` 复核全部可执行目标后再写。旧源 ID 限于迁移证据合格且完整快照中同源唯一的转发。白名单同时保护删除与取关。历史回执不能授权执行。
 - **凭据**：GET 永不回显真实 secret（`sanitize_config_secrets` 覆盖 bot_token/pass/push）；PUT 恢复后响应**再次 sanitize**；`notify.json` 走 `write_text_secret`。
 - **读函数不写库**：`load_payload` 纯读；seed/过期状态更新用显式函数（`seed_activities_if_empty`/`refresh_expired_activity_statuses`）。
 - **参与副作用**　参与会真实执行。单条和三连显式拒绝 `dry_run` / `dryRun`。未知状态跳过对应写入。非幂等 POST 回执不明时不重发，保留已确认的动作。仅确认新增关注才可建分区或移入。内部业务失败不得设置 `cancel_event`。
 - **schema**：未来版本 DB 在任何写操作前 hard fail，绝不自动降级；`init_db` 顺序 = 读版本→hard fail→迁移→create_all。
 - **Web mutation**：Job 运行中 fail-closed（`_reject_mutation_while_job_running`）；不得绕过 Host/Origin 校验；按资源冲突收窄的方向见 ACCEPTANCE I18。
 - **事务**　参与动作、`cleanup_ownership`、参与状态及适用的活动更新必须在同一 session 事务里提交。展示日志的 500 条上限不适用于清理归属。
-- **`BilibiliClient()` 的身份是隐式的**：裸构造 = 环境身份（按 `resolve_effective_uid()` 解析），
-  `BilibiliClient(account_context=ctx)` = 冻结身份。**两者在调用点看不出区别**，全仓 28 个构造点
-  只有 5 个传 context（`actions.py` 的三个 `context` action，加 `account_service` 的轮转前置校验）。
-  所以改动执行路径时先查 `JOB_IDENTITY_POLICY`：标 `context` 的 action，
-  其执行链路上每一个 client 都必须拿到 context，漏一个就是静默用错账号。
-  `check_prize` 就这样漏过一次——策略表写着要冻结身份，代码里却是裸 client。
-  `test_context_actions_are_plumbed.py` 现在强制每个 `context` action 登记接线测试；
-  这个计数改动代码时会变，以该测试与 `JOB_IDENTITY_POLICY` 为准，不要以此处数字为准。
+- **执行身份**　`BilibiliClient()` 按环境解析账号，`BilibiliClient(account_context=ctx)` 固定账号。修改执行路径时先查 `JOB_IDENTITY_POLICY`。所有 `context` 动作必须把同一份快照传给任务内每个客户端，并在 `test_context_actions_are_plumbed.py` 登记接线测试。
 - **ORM**：`session_scope` 块内读取字段，块外访问会 DetachedInstanceError（曾致台账静默空集）。
 - **测试**：新增/修改行为必须带不变量测试（见 ACCEPTANCE.md）；测试用 `isolated_home` fixture 隔离 BINGGO_HOME 与 DB。
 
@@ -114,7 +107,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 | 不确定外部写结果：不重发非幂等 POST；outcome_unknown / 幂等键 | I14 |
 | 状态探测三态 True/False/Unknown；Unknown fail-closed | I15 |
 | 关注归属：仅本次新建关注入临时分区；预约与五连复用同一归属服务 | I1, F7 |
-| 清理分页：先快照或反复读第一页；维护已处理 ID 防死循环 | I1, F7 |
+| 清理先读完所选范围的快照，再按一次性预演逐项执行。写入前本机记录须可保存 | I1, I9, F7 |
 | 调度代际：stop 后旧 generation 不再写状态/投递；同时仅一代 | I16 |
 | DS-10 网络边界：异常不含原始 URL；拒绝 loopback/私网/link-local/multicast/unspecified/DNS rebinding | I19 |
 | 通知确认：2xx + provider 业务码才记 sent；3xx/非预期 fail-closed | I8 |
@@ -149,8 +142,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
   上游 `luovicter-collab/bilibinggo` 已不在任何 remote 中，仅存在于历史 commit 里。
 - 详见 SPEC.md（系统规格）、ACCEPTANCE.md（验收标准）、docs/13-LAS功能迁移审计.md（迁移矩阵）和 docs/14-全量逐函数与漏洞审计-2026-08-12.md（审计底稿）。
 - 多账号执行边界与 Codex↔GPT 规划循环见 docs/15-账号隔离上下文-v1.md、docs/16-Codex-GPT-规划循环.md；
-  已接入不可变 AccountContext 的是 `participate` / `participate_triple` / `check_prize`
-  （即 `JOB_IDENTITY_POLICY` 中标记为 `context` 的全部 action）。
+  `participate`、`participate_triple`、`check_prize`、`clear_follows` 使用不可变 AccountContext，完整登记见 `JOB_IDENTITY_POLICY`。
 
 ## Agent skills
 

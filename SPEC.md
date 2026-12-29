@@ -109,12 +109,12 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 - 控制台与 MCP 按任务回执编号查询 `GET /api/jobs/{job_id}`，取二维码和取消操作带 `job_id`。历史列表 `GET /api/jobs/recent` 默认 30 条，最多 50 条，仅返回摘要。当前任务发生变化时，仍按原编号核实结果。
 - 在执行步骤前用现有进度记录保存单条 `dynamic_id` 或三连 `targets`。计划和进度都不能证明动作已执行。单条回执读取 `result.actions`，三连读取 `result.items` 或 `result.completed`。活动 ID 与转发 ID 以字符串传输。若平台结果未知与本机保存异常并存，保留两个标记，`attention` 优先为 `unknown`。
 - 超过 `RESULT_JSON_MAX_BYTES` 上限后用 `compact_participation` 保留编号、参与判定、动作和风险标记。SQLite 空间不足时尝试只保存关键事实，仍无法写入时只留终态与风险标记。若数据库完全不可写，内存回执仅在当前任务槽中可见，重启只能以已落盘记录为准。
-- 手动任务的 `expected_uid`、三连的 `expected_dynamic_ids`、清理的 `expected_partition` 都是可选核对条件。服务端独立确定身份、候选与分区。核对失败时拒绝执行，界面不自动重发。
+- 服务端独立确定身份、候选与分区。手动执行清理必须携带 `expected_uid`、`params.expected_partition`、`params.preview_id` 和布尔 `params.dry_run=false`。清理预演可以只提交动作名，默认选中 `delete_dynamic` 和 `unfollow` 两项，至少选择一项，转发默认保留 30 天。三连的 `expected_dynamic_ids` 保持可选。核对失败时界面不自动重发。
 - **Job 身份策略（`web/job_runner.JOB_IDENTITY_POLICY`）**：每个 action 必须显式登记，
   未登记者默认按 `bound` 处理并要求 `account_uid`——新增 action 忘了登记会被拒绝启动，
   而不是静默放行。三种策略含义**不可混为一谈**：
   - `unbound`（仅 `login`）：不需要账号身份，它的目的就是取得身份。
-  - `bound`（refresh_* / clear_follows）：创建时由服务端
+  - `bound`（`refresh_*`）创建时由服务端
     `resolve_effective_uid()` 绑定 `account_uid`（不接受客户端 params 传入），
     worker 起步再核对一次，不一致则 fail-closed 为 `error_kind=identity`。
     **这是身份准入检查与审计标记，不是凭据冻结**——任务执行期间各自建客户端，
@@ -123,7 +123,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
   - `BilibiliClient(account_context=..., proxy=...)` **同时传两者会抛 ValueError**：
     context 的代理是执行身份的一部分，而显式 `proxy=` 表达的是调用方自己的意图；
     静默采纳任一方都会让另一方失效，属于调用点的错误，不由构造函数替调用方决定。
-  - `context`（`participate` / `participate_triple` / `check_prize`）：在 `bound` 基础上再
+  - `context`（`participate` / `participate_triple` / `check_prize` / `clear_follows`）在 `bound` 基础上再
     `capture_current_account_context(expected_uid=...)` 捕获不可变 Cookie/CSRF/UID/Proxy
     快照，整个任务用同一份凭据。捕获时会**重新**从 Cookie 解析 UID 并要求与绑定 UID 相等，
     因此不是"检查完就盲跑"的 TOCTOU。
@@ -143,7 +143,9 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 - 启动器在打开浏览器前核对本机 `/api/runtime` 的服务标识、版本、主机、端口和数据目录。新启动的服务还必须匹配子进程 PID。拒绝跳转、错误响应和非预期服务。
 - `LocalControlPlaneGuard`：/api/* Host 校验（仅 127.0.0.1/localhost/[::1]，DNS rebinding 防护）+ mutation 方法 Origin 校验（非本机 403）。
 - 通知接口对凭据和渠道地址脱敏，保存后再次脱敏。同一范围内的掩码才可恢复原值。敏感文件写入前核验临时文件权限，Windows 使用仅当前用户有权访问的 DACL。权限无法保证时停止写入，自检报告旧文件权限问题。
-- `clear_follows` 默认预演，只有显式布尔 `false` 才实际执行。新转发按创建 ID 匹配。历史源 ID 仅在升级证据合格且完整快照内同源唯一时兼容。取关要求同一账号和分区的新增证据，先读快照再写入。白名单同时保护两类动作。
+- **清理预演**　`POST /api/jobs` 仅向发起预演的请求返回顶层 `preview_id`。收到编号尚不能执行。`JobRunner` 仅在预演成功、存在目标且回执保存成功时保留一份不可变计划。编号不进任务参数快照、历史、日志、SSE 或浏览器存储。重新预演、服务重启或五分钟到期后原计划失效。执行任务在身份检查前于锁内取走匹配的计划，失败、取消也不复用。客户端不能指定目标数组。
+- **复核范围**　每次任务固定执行身份。先读完整的动态和分区，再核对账号、保存的分区名称和实际分区 ID、删除与取关开关、天数、白名单以及所有可执行项。只取关时不读取动态，只删除转发时不读取分区成员或分区 ID。归属证据、作者、转发时间或平台提供的关注关系时间变化都会改变目标。昵称和顺序不影响比较，执行沿用预演顺序。新增手动关注不会纳入执行。读取不全、同名分区不唯一、过期、目标变化等情况整批不写。差异记录列出新增和移出的目标。
+- **归属和回执**　新转发按创建 ID 核实，旧证据仅在完整快照内同源唯一时兼容。取关要求同一账号和分区的新增证据。白名单同时保护两类动作，启用时源作者不明也保留。Web 每次写入前保存当前目标和有界进度，保存失败则停止。清理写入不重发，只有平台确认后才按原证据撤销归属。取消等待当前请求返回，进程中断的在途项标为待核实。终态明细过大时优先保存异常、差异和实际目标。历史只能核对。平台读取和写入之间仍有时间差，无法凭 UID 判断预演前已发生的取关和重新关注。
 - 中奖深检读取通知配置，空列表禁用匹配，后命中的规则优先。区分未命中、部分未查完、全部读取失败与推送未获确认。至少一个渠道明确确认送达，并且命中私信会话的未读来信不超过 20 条且序号连续、与快照一致时，才能对该会话标记已读。无需标记与尝试失败分开报告。
 - 通知渠道：`_http_ok` 必须先要求 HTTP 2xx，再按 provider 业务码校验（fail-closed）；飞书官方签名（HMAC key=`timestamp\nsecret`，msg 空）。3xx 不得进入 `sent`。
 
@@ -235,18 +237,8 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
     写下来只会变成又一处需要维护的陈述（docs/13 已立此规则，此处此前违反过）。
 - **活动列表仍需扫描活动库**。`src/activity_store.iter_activity_rows` 在同一条 SQLite 查询内逐条转换记录，按需派生过期状态。概览边读边计数，列表保留匹配的展示行用于排序和分页。两者使用相同的可见性判断，读取不产生维护性写入。
   账号观测、奖品、标题和可参与条件仍依赖行内数据。数据量继续增长时，先核对查询结果和账号隔离，再评估将筛选条件移到 SQL。
-- **多账号编排**（**串行轮转已落地**，其余仍是产品决策）：`participate_triple` 与 `check_prize`
-  支持按时间槽逐账号轮转，见 §4.7；并行隔离、账号健康度**已明确否决**（拆单写者不变量 /
-  违反机制判据），`clear_follows` 的 Context 化与 `refresh_*` 的账号维度仍未做。
-- **身份边界只覆盖 5 / 28 个客户端构造点，调用点仍看不出区别**：传 `account_context` 的
-  5 处是 `actions.py` 的三个 `context` action 加 `account_service.get_account_profile(uid)`
-  的轮转前置校验；其余 23 处（10 个数据源、`refresh_all_pipeline` 的 shared client 与 worker
-  池、`watch_*`、`fetch_activity_info`、`clear_follows`、全部 `scripts/`）按环境身份解析。
-  **这与 `JOB_IDENTITY_POLICY` 一致，不是 bug**——`refresh_*` 与 `clear_follows` 本就是 `bound`。
-  真正的问题是 `BilibiliClient()` 与 `BilibiliClient(account_context=ctx)` 在语法上无从区分意图，
-  `check_prize` 因此漏过一次。`test_context_actions_are_plumbed.py` 已强制每个 `context`
-  action 登记接线测试，堵住了「新增 action 忘记透传」这一条路径；**尚未做**的是让
-  `account_context` 成为必填参数（显式传 `None` 表示环境身份），那才是消灭二义性本身。
+- **多账号编排**　`participate_triple` 与 `check_prize` 支持按时间槽逐账号轮转，见 §4.7。清理只由当前账号手动发起。并行隔离和账号健康度不在本项目范围内。
+- **身份边界**　`refresh_*` 仍按 `bound` 策略核对身份。`clear_follows` 与其他 `context` 动作必须显式传入冻结凭据。`test_context_actions_are_plumbed.py` 要求为每个 `context` 动作登记接线测试。裸构造客户端仍会解析当前环境身份，调用点的意图需要结合策略表核对。
 - **导入 `web.app` 有真实的 import 期副作用**（外部复审指出，**此前本节误记为"无"**）：
   模块顶层执行 `ensure_user_dirs()`（创建目录、分发种子配置）、`setup_logging(console=False)`
   与 `runner.recover_on_startup()`（把残留 running 任务改写为 interrupted，**写库**）。
@@ -337,7 +329,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 | # | 不变量 | 强制点 | 守卫测试 |
 |---|---|---|---|
 | 9 | 外部写入缺少回执时不自动重发，区分未执行和已发出待核实 | `BilibiliClient._post`、`ActionResult.extra` | `test_write_outcome.py`、`test_participation_edges.py` |
-| 10 | 清理只能按账号和已核验的归属操作，日志裁剪不能改变归属 | `cleanup_ownership.record_ownership`、`clear_follows` | `test_clear_follows.py`、`test_participation_edges.py`、`test_clear_follows_partition.py` |
+| 10 | 清理只执行同账号、同分区、同条件下已预演并复核的目标。归属独立于日志裁剪。历史不可执行 | `cleanup_ownership.record_ownership`、`clear_follows`、`JobRunner` | `test_clear_follows.py`、`test_participation_edges.py`、`test_clear_follows_partition.py`、`test_clear_follows_plan.py`、`test_cleanup_jobs.py` |
 | 11 | 完整成功、降级成功、业务部分失败、取消、内部失败、网络失败、结果未知必须结构化表达，**不得依赖中文 message 判定** | `JobStatus.error_kind`、`job_attention`、`ActionResult.extra` | `test_auto_scheduler.py`、`test_participation_edges.py`、`test_job_events_publish.py`、`test_job_store.py` |
 | 12 | secret 不进 URL 异常、日志、SSE、诊断、前端 storage 或普通响应；Windows 写盘权限失败不得静默 | `log_redact` / `secrets_inventory` / `config_health` | `test_log_redact.py` |
 | 13 | 代码版本、更新 API、Release、installer、构建产物与测试指向同一 SSOT | `app_paths.__version__`、`update_check.GITHUB_REPO` | `test_update_check.py` |
