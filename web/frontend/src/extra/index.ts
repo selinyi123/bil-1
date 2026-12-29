@@ -6,29 +6,15 @@ import { accountHero } from "../dom";
 import { state } from "../state";
 import { forgetTextDrafts, loadSettings } from "../settings/index";
 import { startJob } from "../jobs/index";
-import { openAppConfirm as rawOpenAppConfirm } from "../shell/confirm";
+import { openAppConfirm } from "../shell/confirm";
+import { bindCleanup } from "./cleanup";
 import { showToast } from "../shell/toast";
 import { escapeHtml } from "../utils/text";
 import { setMutationEnabled } from "../utils/motion";
 import { loadWatchUsers } from "../watch/index";
 import { isRecord, mergeConfig, parseAtUsers, resolveCleanupPartitionName, type ConfigRecord } from "./config";
 
-type AppConfirmOptions = {
-  eyebrow?: string;
-  title?: string;
-  desc?: string;
-  bullets?: string[];
-  confirmLabel?: string;
-  cancelLabel?: string;
-  secondaryLabel?: string;
-  danger?: boolean;
-  onSecondary?: (() => void) | null;
-};
-
-/** openAppConfirm 来自 @ts-nocheck 模块，签名推导不完整（bullets 被推成 never[]），这里显式收窄。 */
-const openAppConfirm = rawOpenAppConfirm as (options?: AppConfirmOptions) => Promise<boolean>;
-
-let lastEnhanceConfig: ConfigRecord | null = null;
+let updateCleanupScope: ((partition: string) => void) | undefined;
 
 function errText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -511,8 +497,7 @@ function bindConfigPanel(wrap: HTMLDivElement, kind: "enhance" | "notify"): void
     textarea.value = JSON.stringify(base, null, 2);
     dirty = false;
     if (kind === "enhance" && editingAccount === hasOverride) {
-      lastEnhanceConfig = base;
-      syncCleanupPartitionLabel();
+      updateCleanupScope?.(resolveCleanupPartitionName(base));
     }
   }
 
@@ -548,8 +533,7 @@ function bindConfigPanel(wrap: HTMLDivElement, kind: "enhance" | "notify"): void
     uid = next;
     hasOverride = false;
     if (kind === "enhance") {
-      lastEnhanceConfig = null;
-      syncCleanupPartitionLabel();
+      updateCleanupScope?.("");
     }
     void load(false, true);
   }
@@ -629,8 +613,7 @@ function bindConfigPanel(wrap: HTMLDivElement, kind: "enhance" | "notify"): void
       if (seq !== generation) return;
       hasOverride = false;
       if (kind === "enhance") {
-        lastEnhanceConfig = null;
-        syncCleanupPartitionLabel();
+        updateCleanupScope?.("");
       }
       await load(false);
     } catch (e) {
@@ -663,10 +646,10 @@ function buildToolsPanel(): HTMLDivElement {
       </section>
       <section aria-labelledby="cleanup-heading">
         <h3 id="cleanup-heading">清理临时关注与转发</h3>
-        <p class="caption">只处理 Binggo 创建且归属明确的记录。手动关注、原创动态和白名单内的用户都会保留。</p>
+        <p class="caption">只清理有 Binggo 归属记录的转发和关注。没有记录的手动关注会保留。曾手动重新关注的 UP 主，请加入白名单。</p>
         <div class="extra-form-grid">
           <div class="extra-form-field">
-            <label for="cleanup-partition-name">批量取关分区</label>
+            <label for="cleanup-partition-name">临时关注分区</label>
             <input type="text" id="cleanup-partition-name" value="抽奖临时关注" readonly>
           </div>
           <div class="extra-form-field">
@@ -675,118 +658,38 @@ function buildToolsPanel(): HTMLDivElement {
           </div>
         </div>
         <div class="cleanup-range">
-          <label class="extra-form-check"><input type="checkbox" id="cleanup-delete-dynamic" checked> 同时删除超期转发</label>
+          <label class="extra-form-check"><input type="checkbox" id="cleanup-unfollow" checked> 取关临时关注</label>
+          <label class="extra-form-check"><input type="checkbox" id="cleanup-delete-dynamic" checked> 删除超期转发</label>
           <label for="cleanup-max-days">超过 <input type="number" id="cleanup-max-days" min="1" max="365" step="1" value="30"> 天</label>
         </div>
-        <p class="caption" role="status" data-cleanup-scope>天数仅适用于转发，分区内的临时关注不限天数。请先预演并核对数量。</p>
+        <p class="caption" data-cleanup-scope>天数仅适用于转发。取关不限天数，白名单同时保护两类操作。</p>
         <div class="action-row">
-          <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="clear_dry" title="预演清理，不真正删除或取关">清理预演</button>
-          <button type="button" class="btn btn-ghost btn-pill" data-extra-tool="clear_run" title="确认范围后执行清理">执行清理…</button>
+          <button type="button" class="btn btn-secondary btn-pill" data-extra-tool="clear_dry" disabled>清理预演</button>
+          <span class="caption" role="status" data-cleanup-hint>先预演，核对清单后才能执行。</span>
         </div>
       </section>
+    </div>
+    <div class="cleanup-report" hidden>
+      <div class="cleanup-head">
+        <h3 tabindex="-1" data-cleanup-title></h3>
+        <span class="caption" role="status" data-cleanup-clock></span>
+      </div>
+      <p data-cleanup-message></p>
+      <div data-cleanup-list></div>
+      <div class="cleanup-approval" hidden>
+        <span class="caption">确认后会重新核对。目标或归属有变，整批停止。</span>
+        <button type="button" class="btn btn-danger btn-pill" data-extra-tool="clear_run" disabled>执行清理…</button>
+      </div>
     </div>`;
   return tools;
 }
 
-function syncCleanupPartitionLabel(): void {
-  const input = document.getElementById("cleanup-partition-name") as HTMLInputElement | null;
-  if (input) input.value = lastEnhanceConfig ? resolveCleanupPartitionName(lastEnhanceConfig) : "请先读取参与增强配置";
-  document.querySelectorAll<HTMLButtonElement>('[data-extra-tool^="clear_"]').forEach(button => {
-    setMutationEnabled(button, Boolean(lastEnhanceConfig));
-  });
-}
-
-function readCleanupParams(dryRun: boolean): Record<string, unknown> {
-  const removePosts = document.querySelector<HTMLInputElement>("#cleanup-delete-dynamic")!.checked;
-  const maxDays = removePosts ? Number(document.querySelector<HTMLInputElement>("#cleanup-max-days")!.value) : 30;
-  if (!Number.isInteger(maxDays) || maxDays < 1 || maxDays > 365) {
-    throw new Error("清理天数必须是 1～365 的整数");
-  }
-  const whitelistInput = document.getElementById("cleanup-whitelist") as HTMLInputElement | null;
-  const rawWhitelist = String(whitelistInput?.value || "").trim();
-  const whitelistParts = rawWhitelist
-    ? rawWhitelist.split(/[,，\s]+/).map((item) => item.trim()).filter(Boolean)
-    : [];
-  if (whitelistParts.some((item) => !/^\d+$/.test(item) || Number(item) <= 0)) {
-    throw new Error("白名单只能填写正整数 UID，并用逗号分隔");
-  }
-  return {
-    dry_run: dryRun,
-    max_days: maxDays,
-    delete_dynamic: removePosts,
-    white_list: whitelistParts.join(","),
-    expected_partition: resolveCleanupPartitionName(lastEnhanceConfig),
-  };
-}
-
 function bindToolsPanel(tools: HTMLDivElement): void {
-  syncCleanupPartitionLabel();
-  const removePosts = tools.querySelector<HTMLInputElement>("#cleanup-delete-dynamic")!;
-  const days = tools.querySelector<HTMLInputElement>("#cleanup-max-days")!;
-  const scope = tools.querySelector<HTMLElement>("[data-cleanup-scope]")!;
-  const fullScope = scope.textContent;
-  removePosts.addEventListener("change", () => {
-    days.disabled = !removePosts.checked;
-    scope.textContent = removePosts.checked ? fullScope : "只清理临时关注，不删除转发。请先预演并核对数量。";
-  });
-  tools.querySelectorAll<HTMLButtonElement>("[data-extra-tool]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tool = btn.dataset.extraTool;
-      if (tool === "check_prize") {
-        const push = (document.getElementById("check-prize-push") as HTMLInputElement | null)?.checked ?? true;
-        void withBusy(btn, () => startJob("check_prize", { push }));
-        return;
-      }
-      if (tool === "clear_dry") {
-        void withBusy(btn, async () => {
-          try {
-            await startJob("clear_follows", readCleanupParams(true));
-          } catch (error) {
-            showToast(errText(error), "error");
-          }
-        });
-        return;
-      }
-      if (tool !== "clear_run") return;
-
-      void withBusy(btn, async () => {
-        let params: Record<string, unknown>;
-        try {
-          params = readCleanupParams(false);
-        } catch (error) {
-          showToast(errText(error), "error");
-          return;
-        }
-        const partition = resolveCleanupPartitionName(lastEnhanceConfig);
-        const uid = state.account?.mid;
-        const maxDays = Number(params.max_days || 30);
-        const deleteDynamic = Boolean(params.delete_dynamic);
-        const whitelist = String(params.white_list || "");
-        const confirmed = await openAppConfirm({
-          eyebrow: `清理 · UID ${uid || "待确认"} · 不可撤销`,
-          title: "确认执行真实清理？",
-          desc: `${deleteDynamic ? `将删除超过 ${maxDays} 天且归属已确认的转发动态。` : "本次不删除动态。"}同时会清理「${partition}」里的临时关注。`,
-          bullets: [
-            "原创动态和无法确认由 Binggo 创建的转发动态不会删除",
-            "只取关 Binggo 新增并移入该分区的用户，白名单除外。取关不受天数限制",
-            whitelist ? `当前白名单：${whitelist}` : "当前未设置白名单",
-            "建议先执行预演，并在任务日志核对预计删除与取关数量",
-          ],
-          confirmLabel: "确认真实清理",
-          danger: true,
-          secondaryLabel: "先执行预演",
-          onSecondary: () => {
-            tools.querySelector<HTMLButtonElement>("[data-extra-tool='clear_dry']")?.click();
-          },
-        });
-        if (!confirmed) return;
-        if (state.account?.mid !== uid) {
-          showToast("账号已切换，未执行清理。请重新核对账号。", "warning");
-          return;
-        }
-        await startJob("clear_follows", params);
-      });
-    });
+  updateCleanupScope = bindCleanup(tools);
+  const prize = tools.querySelector<HTMLButtonElement>("[data-extra-tool='check_prize']")!;
+  prize.addEventListener("click", () => {
+    const push = tools.querySelector<HTMLInputElement>("#check-prize-push")!.checked;
+    void withBusy(prize, () => startJob("check_prize", { push }));
   });
 }
 

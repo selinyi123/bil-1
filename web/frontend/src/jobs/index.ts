@@ -1023,6 +1023,10 @@ export function updateProgressUI(job: JobStatus) {
 }
 
 export function updateJobUI(job: JobStatus) {
+  deliverJobResult(job);
+  if (job.action === "clear_follows") {
+    document.querySelector(".extra-tools-panel")?.dispatchEvent(new CustomEvent("binggo:cleanup-job", { detail: job }));
+  }
   jobMessage!.textContent = sanitizeUserText(job.message) || "暂无任务";
   const box = jobLog!;
   const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 16;
@@ -1034,7 +1038,26 @@ export function updateJobUI(job: JobStatus) {
   setButtonsDisabled(job.state === "running");
 }
 
-export async function startJob(action: string, params: Record<string, any> = {}) {
+type ResultHandler = (job: JobStatus, previewId?: string) => void;
+let waitingForResult: { id: number; deliver: (job: JobStatus) => void } | null = null;
+
+function deliverJobResult(job: JobStatus) {
+  const pending = waitingForResult;
+  if (!pending || !job.id || Number(job.id) < pending.id) return;
+  if (Number(job.id) === pending.id && job.state === "running") return;
+  waitingForResult = null;
+  if (Number(job.id) === pending.id) {
+    pending.deliver(job);
+  } else {
+    void fetchJSON<JobStatus>(`/api/jobs/${pending.id}`).catch(() => null).then(result => {
+      pending.deliver(result?.id === pending.id && result.state !== "running" ? result : {
+        id: pending.id, state: "interrupted", message: "未能读取这次任务的结果，请核对最近任务。",
+      });
+    });
+  }
+}
+
+export async function startJob(action: string, params: Record<string, any> = {}, onResult?: ResultHandler) {
   if (!requireSetup(action)) return false;
   const expected_uid = action === "login" ? undefined : String(state.account?.mid ?? "");
   if (expected_uid === "") {
@@ -1062,7 +1085,7 @@ export async function startJob(action: string, params: Record<string, any> = {})
       state.smoothJobPercent = 0;
       state.activeJobKey = "";
     }
-    const receipt = await fetchJSON<{ job: JobStatus }>("/api/jobs", {
+    const receipt = await fetchJSON<{ job: JobStatus; preview_id?: string }>("/api/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, params, expected_uid }),
@@ -1074,9 +1097,16 @@ export async function startJob(action: string, params: Record<string, any> = {})
     const job = receipt?.job;
     if (!job?.id) throw new Error("没收到任务启动回执，请先核实任务日志和最近任务，避免重复操作。");
     // 实时事件可能先于启动回执到达，不让旧回执回滚进度或复活已结束的任务。
-    if (state.currentJob !== previous && Number(state.currentJob?.id) > Number(job.id)) return true;
-    if (job.state !== "running") await finishJobOnce(job);
-    else if (job.id !== state.currentJob?.id) applyRunningJobView(job);
+    const superseded = state.currentJob !== previous && Number(state.currentJob?.id) > Number(job.id);
+    if (!superseded) {
+      if (job.state !== "running") await finishJobOnce(job);
+      else if (job.id !== state.currentJob?.id) applyRunningJobView(job);
+    }
+    if (onResult) {
+      waitingForResult = { id: Number(job.id), deliver: result => onResult(result, receipt?.preview_id) };
+      deliverJobResult(job.state === "running" && state.currentJob ? state.currentJob : job);
+    }
+    if (superseded) return true;
     startRealtime();
     startPolling();
     return true;
@@ -1097,22 +1127,15 @@ export function collectFinishedDynamicIds(job: JobStatus) {
   return [];
 }
 
-export async function handleJobCompletion(job: JobStatus) {
-  const isCurrent = state.currentJob?.id === job.id;
-  if (isCurrent) dismissRunningToasts();
-
-  const isParticipation = job.action === "participate" || job.action === "participate_triple";
-  const refresh = SYNC_TOAST_ACTIONS.has(job.action || "");
-  const autoRefresh = refresh && job.source === "auto";
-  if (isCurrent && job.action === "login" && job.state === "success" && !state.qrcodeDismissed) {
-    renderQrcodeLoginState({
-      ...job,
-      result: { ...(job.result || {}), login_phase: "success" },
-      message: "登录成功，账号已就绪",
-    });
-    await new Promise((resolve) => window.setTimeout(resolve, 450));
+function notifyCompletion(job: JobStatus, isCurrent: boolean, refresh: boolean) {
+  if (job.action === "clear_follows") {
+    const panel = document.querySelector<HTMLElement>(".extra-tools-panel");
+    const bounds = panel?.getBoundingClientRect();
+    if (bounds && bounds.bottom > 0 && bounds.top < innerHeight &&
+        (panel?.ariaBusy === "true" || panel?.dataset.cleanupJob === String(job.id))) return;
   }
-
+  const isParticipation = job.action === "participate" || job.action === "participate_triple";
+  const autoRefresh = refresh && job.source === "auto";
   if (isParticipation && (job.state === "success" || job.state === "error" || (job.state === "cancelled" && job.attention))) {
     if (job.result?.skipped && job.attention === "incomplete") {
       showFailureToast(classifyJobFailure(job), job);
@@ -1161,6 +1184,22 @@ export async function handleJobCompletion(job: JobStatus) {
       }
     }
   }
+}
+
+export async function handleJobCompletion(job: JobStatus) {
+  const isCurrent = state.currentJob?.id === job.id;
+  if (isCurrent) dismissRunningToasts();
+
+  const refresh = SYNC_TOAST_ACTIONS.has(job.action || "");
+  if (isCurrent && job.action === "login" && job.state === "success" && !state.qrcodeDismissed) {
+    renderQrcodeLoginState({
+      ...job,
+      result: { ...(job.result || {}), login_phase: "success" },
+      message: "登录成功，账号已就绪",
+    });
+    await new Promise((resolve) => window.setTimeout(resolve, 450));
+  }
+  notifyCompletion(job, isCurrent, refresh);
 
   const finishedDynamicIds = collectFinishedDynamicIds(job);
   if (job.action === "login" && job.state === "success") {

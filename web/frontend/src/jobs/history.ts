@@ -3,6 +3,7 @@ import type { JobStatus } from "../types";
 import { formatUnixTimestamp, jobStateLabels } from "../utils/format";
 import { escapeHtml, sanitizeUserText } from "../utils/text";
 import { participationSummary, renderParticipationReceipts } from "./participation";
+import { cleanupReceipt, renderCleanupReceipt } from "./cleanup";
 
 type Entry = JobStatus & { id: number; state: string; attention: string };
 const filter = document.getElementById("history-attention")!;
@@ -109,7 +110,10 @@ async function showDetail(entry: Entry) {
     note.textContent = job.state === "cancelled" && attention === "partial"
       ? "停止前已经完成的操作仍然有效。请核对下方步骤。" : advice(attention, job.result || {});
     note.hidden = !note.textContent;
-    receipts.innerHTML = renderParticipationReceipts(job);
+    const cleanup = cleanupReceipt(job);
+    receipts.setAttribute("aria-label", cleanup ? "清理明细" : "参与回执");
+    if (cleanup) renderCleanupReceipt(receipts, { ...cleanup, ready: false });
+    else receipts.innerHTML = renderParticipationReceipts(job);
     receipts.hidden = !receipts.childElementCount;
     log.textContent = sanitizeUserText(job.log) || "没有可显示的日志。";
     logPanel.open = receipts.hidden;
