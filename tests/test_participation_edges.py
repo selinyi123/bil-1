@@ -33,6 +33,7 @@ class Platform:
 
     def __init__(self):
         self.writes = []
+        self.forward_time = int(time.time()) - 31 * 86400
         self.relation = {"code": 0, "data": {"attribute": 2}}
         self.follow_code = 0
         self.favorite = True
@@ -98,14 +99,14 @@ class Platform:
     def get_my_space_feed(self, offset=""):
         return {"items": [
             {"id_str": did, "modules": {
-                "module_author": {"pub_ts": int(time.time()) - 31 * 86400},
+                "module_author": {"pub_ts": self.forward_time},
                 "module_dynamic": {"desc": {"type": 1, "rid": SOURCE}},
             }, "orig": {"uid": 88}}
             for did in (FORWARD, "303030303030303030")
         ], "has_more": False}
 
-    def get_partition_uids(self, tagid, pn=1):
-        return [88, 99]
+    def get_partition_members(self, tagid, pn=1):
+        return [{"mid": 88}, {"mid": 99}]
 
 
 @pytest.fixture
@@ -574,7 +575,8 @@ def test_missing_new_id_never_uses_legacy_source_matching(platform, reply):
 def test_unfollow_requires_our_own_new_follow_in_the_same_partition(platform, kind):
     platform.relation = {"code": 0, "data": {"attribute": 0}}
     join(platform, kind)
-    preview = clear_follows(platform, delete_dynamic=False)
+    plans = []
+    preview = clear_follows(platform, delete_dynamic=False, on_plan=plans.append)
     assert preview["unfollowed"] == 1
     assert preview["skipped_unowned_follows"] == 1
     assert clear_follows(platform, white_list="88")["unfollowed"] == 0
@@ -583,7 +585,7 @@ def test_unfollow_requires_our_own_new_follow_in_the_same_partition(platform, ki
     platform.get_relation_tags = lambda: [{"name": "临时", "tagid": 9}]
     calls = []
     platform.cancel_attention = lambda uid: calls.append(uid) or True
-    clear_follows(platform, delete_dynamic=False, dry_run=False)
+    clear_follows(platform, delete_dynamic=False, dry_run=False, plan=plans[0])
     assert calls == [88]
     assert clear_follows(platform)["unfollowed"] == 0
 
@@ -615,7 +617,9 @@ def test_upgrade_preserves_failed_job_repost_and_never_revives_legacy(platform, 
     platform.get_my_space_feed = lambda offset: {"items": items, "has_more": False}
     deleted = []
     platform.delete_dynamic = lambda did: deleted.append(did) or True
-    assert clear_follows(platform, dry_run=False)["deleted"] == 1
+    plans = []
+    clear_follows(platform, on_plan=plans.append)
+    assert clear_follows(platform, dry_run=False, plan=plans[0])["deleted"] == 1
     assert deleted == [FORWARD]
     items.pop(0)
     init_db()
@@ -652,7 +656,9 @@ def test_uncertain_cleanup_retains_ownership_and_continues_independent_actions(p
 
     platform.delete_dynamic = timeout
     platform.cancel_attention = lambda uid: calls.append(uid) or True
-    report = clear_follows(platform, dry_run=False)
+    plans = []
+    clear_follows(platform, on_plan=plans.append)
+    report = clear_follows(platform, dry_run=False, plan=plans[0])
     assert report["outcome_unknown"] and report["deleted"] == 0
     assert report["unfollowed"] == 1 and calls == [FORWARD, 88]
     preview = clear_follows(platform)
@@ -676,7 +682,7 @@ def test_unconfirmed_reserve_response_never_claims_success(platform, data):
 
 
 def test_cleanup_never_interprets_a_failed_read_as_an_empty_partition(platform):
-    platform.get_partition_uids = lambda *a, **kw: None
+    platform.get_partition_members = lambda *a, **kw: None
     assert clear_follows(platform, delete_dynamic=False)["partial"]
 
 

@@ -655,8 +655,8 @@ class BilibiliClient:
             return False
         return api_code(payload) == 0
 
-    def get_partition_uids(self, tagid: int, *, pn: int = 1, ps: int = 50) -> list[int] | None:
-        """分页读取分区内用户 uid 列表。"""
+    def get_partition_members(self, tagid: int, *, pn: int = 1, ps: int = 50) -> list[dict] | dict | None:
+        """返回成员列表或带分页信息的原始页，供清理核实完整性。"""
         try:
             data = self.request_json(
                 "https://api.bilibili.com/x/relation/tag",
@@ -668,16 +668,7 @@ class BilibiliClient:
         if api_code(data) != 0:
             return None
         data = data.get("data")
-        items = data.get("items") if isinstance(data, dict) else data
-        if not isinstance(items, list):
-            return None
-        uids: list[int] = []
-        for item in items:
-            mid = str(item.get("mid")) if isinstance(item, dict) else ""
-            if not mid.isdecimal() or int(mid) <= 0:
-                return None
-            uids.append(int(mid))
-        return uids
+        return data if isinstance(data, (list, dict)) else None
 
     # ------------------------------------------------------------------
     # 清理（源自 LAS clear）
@@ -705,17 +696,13 @@ class BilibiliClient:
         csrf = self.csrf_token
         if not csrf:
             return False
-        try:
-            payload = self.post_form(
-                "https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/rm_dynamic",
-                {"dynamic_id": dynamic_id, "csrf": csrf},
-                referer="https://space.bilibili.com/",
-                raise_on_code=False,
-            )
-        except WriteOutcomeUnknown:
-            raise
-        except RuntimeError:
-            return False
+        payload = self.post_form(
+            "https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/rm_dynamic",
+            {"dynamic_id": dynamic_id, "csrf": csrf},
+            referer="https://space.bilibili.com/",
+            retries=0,
+            raise_on_code=False,
+        )
         return api_code(payload) == 0
 
     def cancel_attention(self, uid: int) -> bool:
@@ -723,15 +710,11 @@ class BilibiliClient:
         csrf = self.csrf_token
         if not csrf:
             return False
-        try:
-            payload = self.post_form(
-                "https://api.bilibili.com/x/relation/modify",
-                {"fid": uid, "act": 2, "csrf": csrf},
-                referer="https://space.bilibili.com/",
-                raise_on_code=False,
-            )
-        except WriteOutcomeUnknown:
-            raise
-        except RuntimeError:
-            return False
+        payload = self.post_form(
+            "https://api.bilibili.com/x/relation/modify",
+            {"fid": uid, "act": 2, "csrf": csrf},
+            referer="https://space.bilibili.com/",
+            retries=0,
+            raise_on_code=False,
+        )
         return api_code(payload) == 0

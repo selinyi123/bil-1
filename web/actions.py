@@ -47,6 +47,7 @@ from web.activity_service import (
     resolve_participate_lottery_type,
 )
 from src.watch_sync import save_watch_result, sync_watch_forwards
+from web.cleanup import CleanupPreview, run_cleanup
 from web.schemas.jobs import reject_participation_preview
 from web.user_messages import format_participation_log, sanitize_log
 
@@ -367,6 +368,7 @@ def run_action(
     on_progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
     account_context: AccountContext | None = None,
+    cleanup_preview: CleanupPreview | None = None,
 ) -> dict[str, Any]:
     from src.participate_enhance import bind_account_enhance
 
@@ -374,7 +376,7 @@ def run_action(
     reject_participation_preview(action, params)
     uid = account_context.uid if account_context and action in {"participate", "participate_triple"} else None
     with bind_account_enhance(uid):
-        return _run_action(action, params, on_progress, cancel_event, account_context)
+        return _run_action(action, params, on_progress, cancel_event, account_context, cleanup_preview)
 
 
 def _run_action(
@@ -383,6 +385,7 @@ def _run_action(
     on_progress: ProgressCallback | None,
     cancel_event: threading.Event | None,
     account_context: AccountContext | None,
+    cleanup_preview: CleanupPreview | None,
 ) -> dict[str, Any]:
     progress = on_progress or _noop_progress
     log_lines: list[str] = []
@@ -1315,51 +1318,11 @@ def _run_action(
         }
 
     if action == "clear_follows":
-        # 清理动态 + 取关（源自 LAS clear）
-        # 安全默认：dry_run=True，真实删除/取关必须由前端显式确认后传 dry_run=false
-        from src.clear_follows import clear_follows
-
-        dry_run = params.get("dry_run") is not False
-        progress(step=1, total=1, message="正在清理动态与关注…")
-        with BilibiliClient() as client:
-            result = clear_follows(
-                client,
-                max_days=int(params.get("max_days") or 30),
-                delete_dynamic=_parse_bool(params.get("delete_dynamic"), default=True),
-                white_list=str(params.get("white_list") or ""),
-                expected_partition=params.get("expected_partition"),
-                dry_run=dry_run,
-            )
-        skipped_extra = ""
-        if result.get("skipped_unowned"):
-            skipped_extra += f"，保留归属不明的转发 {result['skipped_unowned']} 条"
-        if result.get("skipped_unowned_follows"):
-            skipped_extra += f"，保留归属不明的关注 {result['skipped_unowned_follows']} 人"
-        if result.get("skipped_whitelist"):
-            skipped_extra += f"，白名单保护或作者不明 {result['skipped_whitelist']} 条"
-        prefix = "清理预演，预计" if dry_run else "清理结果，已"
-        message = f"{prefix}删除动态 {result['deleted']} 条，取关 {result['unfollowed']} 人{skipped_extra}"
-        if result.get("partial"):
-            message += "。未能完整读取所有动态或关注"
-        if result.get("failed"):
-            message += f"。{result['failed']} 项未确认成功"
-        if result.get("outcome_unknown"):
-            message += "，写入结果未知，请到 B 站核实"
-        if dry_run:
-            message += "（未实际执行）"
-        progress(step=1, total=1, message=message)
-        logger.info(
-            "清理完成 deleted=%s unfollowed=%s skipped_unowned=%s skipped_whitelist=%s",
-            result["deleted"],
-            result["unfollowed"],
-            result.get("skipped_unowned"),
-            result.get("skipped_whitelist"),
-        )
-        return {
-            "ok": not result.get("failed"),
-            "message": message,
-            "result": result,
-            "log": message,
-        }
+        if not account_context:
+            raise ValueError("无法核实清理账号，请刷新账号后重新预演")
+        with BilibiliClient(account_context=account_context) as client:
+            if str(client.login_uid) != str(account_context.uid):
+                raise ValueError("执行账号与清理账号不一致")
+            return run_cleanup(client, params, cleanup_preview, cancel_event, progress)
 
     raise ValueError(f"未知操作: {action}")

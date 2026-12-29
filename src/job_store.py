@@ -43,7 +43,7 @@ def sanitize_params(params: dict[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in params.items():
         key_s = str(key)
-        if is_sanitize_secret_key(key_s):
+        if key_s == "preview_id" or is_sanitize_secret_key(key_s):
             continue
         cleaned = _sanitize_param_value(value, depth=0)
         if cleaned is not None:
@@ -151,6 +151,50 @@ def compact_participation(result: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def compact_cleanup(result: dict[str, Any], *, budget: int = RESULT_JSON_MAX_BYTES) -> dict[str, Any]:
+    """明细超过容量时，优先保留待核实、归属异常与失败的具体对象。"""
+    fields = (
+        "account_uid", "partition_name", "partition_tagid", "preview_job_id",
+        "dry_run", "delete_dynamic", "unfollow", "max_days", "blocked_reason", "partial", "incomplete_source", "cancelled",
+        "failed", "deleted", "unfollowed", "skipped", "outcome_unknown", "partial_failure", "receipt_incomplete",
+    )
+    slim: dict[str, Any] = {"_truncated": True, "items": [], "added": [], "removed": []}
+    for key in fields:
+        value = result.get(key)
+        if isinstance(value, (int, str)):
+            slim[key] = value[:128] if isinstance(value, str) else value
+    items = result["items"]
+    slim["item_count"] = result.get("item_count", len(items))
+    remaining = budget - len(dumps_json(slim).encode())
+    unknown, critical, targets, other = [], [], [], []
+    for row in items:
+        if row.get("status") == "pending":
+            unknown.insert(0, row)
+        elif row.get("status") == "unknown":
+            unknown.append(row)
+        elif row.get("status") == "failed" or row.get("receipt_incomplete"):
+            critical.append(row)
+        elif row.get("status") in {"confirmed", "planned"}:
+            targets.append(row)
+        else:
+            other.append(row)
+    for key, rows in (("items", unknown), ("items", critical), ("added", result.get("added", [])),
+                      ("removed", result.get("removed", [])), ("items", targets), ("items", other)):
+        for row in rows:
+            cost = len(dumps_json(row).encode()) + 1
+            if cost > remaining:
+                return slim
+            slim[key].append(row)
+            remaining -= cost
+    return slim
+
+
+def compact_job_facts(result: dict[str, Any]) -> dict[str, Any]:
+    if "partition_tagid" in result and isinstance(result.get("items"), list):
+        return compact_cleanup(result, budget=2048)
+    return compact_participation(result)
+
+
 def dumps_result_json(result: dict[str, Any] | None) -> str | None:
     if result is None:
         return None
@@ -160,6 +204,8 @@ def dumps_result_json(result: dict[str, Any] | None) -> str | None:
     raw = text.encode("utf-8")
     if len(raw) <= RESULT_JSON_MAX_BYTES:
         return text
+    if "partition_tagid" in result and isinstance(result.get("items"), list):
+        return dumps_json(compact_cleanup(result))
     keep_keys = ("login_phase", "skipped", "joined", "failed", "from_auto", "qrcode_refreshed_at",
                  "partial_failure", "failed_dynamic_id", "partial", "sources_failed", "ack_failed",
                  "dm_incomplete", "delivery_unconfirmed", "source_id", "receipt_incomplete")
@@ -248,11 +294,11 @@ def update_job_progress(
     message: str,
     log_summary: str,
     result: dict[str, Any] | None = None,
-) -> None:
+) -> bool:
     with session_scope() as session:
         row = session.get(JobRow, job_id)
         if row is None or row.state != "running":
-            return
+            return False
         row.progress_step = int(step)
         row.progress_total = int(total)
         row.message = message or ""
@@ -260,6 +306,7 @@ def update_job_progress(
         if result is not None:
             row.result_json = dumps_result_json(result)
         session.add(row)
+    return True
 
 
 def finish_job(
@@ -298,6 +345,20 @@ def finish_job(
         return True
 
 
+def interrupted_cleanup(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(result, dict) or not isinstance(result.get("items"), list):
+        return None
+    items = []
+    for row in result["items"]:
+        if isinstance(row, dict) and row.get("status") == "pending":
+            row = dict(row, status="unknown", reason="interrupted_write")
+        items.append(row)
+    if items == result["items"]:
+        return result
+    failed = result.get("failed")
+    return dict(result, items=items, outcome_unknown=True, failed=failed + 1 if type(failed) is int else 1)
+
+
 def mark_interrupted_running(
     *,
     message: str = "进程退出，任务中断",
@@ -309,6 +370,14 @@ def mark_interrupted_running(
         for row in rows:
             row.state = "interrupted"
             row.message = message
+            if row.action == "clear_follows":
+                data = interrupted_cleanup(loads_json(row.result_json))
+                if data and data.get("outcome_unknown"):
+                    row.result_json = dumps_result_json(data)
+                    row.message = (
+                        f"清理中断。已确认删除 {data.get('deleted', 0)} 条转发，取关 {data.get('unfollowed', 0)} 人。"
+                        "最后一项可能已发出，请先到 B 站核实。"
+                    )
             row.error_kind = "interrupted"
             row.finished_at = ts
             session.add(row)

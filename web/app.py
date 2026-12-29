@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -76,7 +77,7 @@ from web.schemas import (
     UpdatesCheckOut,
     WatchUserRequest,
 )
-from web.schemas.jobs import validate_job_params
+from web.schemas.jobs import JobSubmissionOut, validate_job_params
 
 ensure_user_dirs()
 setup_logging(console=False)
@@ -367,7 +368,7 @@ def api_triple_participate_targets(
     )
 
 
-@app.post("/api/jobs", response_model=JobStartOut, tags=["stable"])
+@app.post("/api/jobs", response_model=JobSubmissionOut, response_model_exclude_unset=True, tags=["stable"])
 def api_start_job(request: JobRequest) -> dict[str, Any]:
     if request.action not in ALLOWED_JOB_ACTIONS:
         raise AppError(ErrorCode.UNSUPPORTED_ACTION, "暂不支持该操作")
@@ -389,10 +390,21 @@ def api_start_job(request: JobRequest) -> dict[str, Any]:
         if len(set(ids)) != len(ids) or not all(is_valid_dynamic_id(item) for item in ids):
             raise AppError(ErrorCode.VALIDATION_ERROR, "候选活动 ID 无效或重复")
     account_uid = None if request.action == "login" else str(require_matching_uid(account, resolve_effective_uid(), request.expected_uid))
+    preview_id = None
+    if request.action == "clear_follows":
+        if params["dry_run"]:
+            if "preview_id" in params:
+                raise AppError(ErrorCode.VALIDATION_ERROR, "预演时不能指定已有清单")
+            preview_id = params["preview_id"] = secrets.token_hex(16)
+        elif not (request.expected_uid and params.get("expected_partition") and params.get("preview_id")):
+            raise AppError(ErrorCode.VALIDATION_ERROR, "请先预演，核对账号、分区和清单后再执行清理")
     job_id = runner.try_start(request.action, params, source="ui", account_uid=account_uid)
     if job_id is None:
         raise AppError(ErrorCode.JOB_BUSY, "已有任务正在运行")
-    return {"ok": True, "job": _job_snapshot(job_id)}
+    response = {"ok": True, "job": _job_snapshot(job_id)}
+    if preview_id:
+        response["preview_id"] = preview_id
+    return response
 
 
 def _job_snapshot(job_id: int | None) -> dict[str, Any]:

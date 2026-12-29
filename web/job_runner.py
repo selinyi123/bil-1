@@ -18,12 +18,13 @@ from src.bilibili_auth import resolve_effective_uid
 from src.bilibili_login import LoginCancelledError
 from src.writer_lock import WriterLock, WriterLockBusy, writer_lock
 from src.job_store import (
-    compact_participation,
+    compact_job_facts,
     finish_job,
     get_job,
     get_latest_job,
     has_unknown_outcome,
     insert_running_job,
+    interrupted_cleanup,
     job_attention,
     mark_interrupted_running,
     prune_old_jobs,
@@ -33,6 +34,7 @@ from src.job_store import (
 from src.log_context import job_log_context
 from src.log_span import log_event
 from web.actions import TripleParticipateFailed, run_action
+from web.cleanup import CleanupPreview
 from web.event_hub import event_hub
 from src.log_redact import redact_obj
 from web.user_messages import JOB_ACTION_LABELS, format_participation_log, friendly_error, sanitize_log
@@ -63,7 +65,7 @@ JOB_IDENTITY_POLICY: dict[str, str] = {
     # check_prize 读 @/回复/私信并标记已读，是账号态动作；轮转要求凭据整任务冻结，
     # 否则它会按"当前活跃 cookie"去查别的号的私信（SPEC §4.7）
     "check_prize": IDENTITY_CONTEXT,
-    "clear_follows": IDENTITY_BOUND,
+    "clear_follows": IDENTITY_CONTEXT,
     "participate": IDENTITY_CONTEXT,
     "participate_triple": IDENTITY_CONTEXT,
 }
@@ -164,6 +166,8 @@ def _build_label(action: str, params: dict[str, Any]) -> str:
         label = f"{label} {params['dynamic_id']}"
     elif action == "refresh_source" and params.get("source_id"):
         label = f"{label} {params['source_id']}"
+    elif action == "clear_follows":
+        label = "执行清理" if params.get("dry_run") is False else "清理预演"
     return label
 
 
@@ -210,6 +214,7 @@ class JobRunner:
         self._run_started_mono: float | None = None
         # 仅多账号轮转设置：决定凭据从账号池按 uid 取，还是从当前活跃 cookie 取
         self._capture_uid: int | None = None
+        self._cleanup_preview: CleanupPreview | None = None
 
     def recover_on_startup(self) -> None:
         """启动时：残留 running → interrupted；清理过期历史；加载最近快照。"""
@@ -479,6 +484,7 @@ class JobRunner:
             qrcode_refreshed_at: int | None = None,
             login_phase: str | None = None,
             result_patch: dict[str, Any] | None = None,
+            require_saved: bool = False,
         ) -> None:
             should_flush = False
             flush_payload: dict[str, Any] | None = None
@@ -487,6 +493,8 @@ class JobRunner:
             log_chunk: str | None = None
             with self._lock:
                 if self._status.id != job_id or self._status.state != "running":
+                    if require_saved:
+                        raise OSError("任务已结束，无法继续保存进度")
                     return
                 prev_step = self._status.progress_step
                 prev_message = self._status.message
@@ -539,9 +547,9 @@ class JobRunner:
                         "total": self._status.progress_total,
                         "message": self._status.message,
                     }
-                    if result_delta:
+                    if result_delta and self._status.action != "clear_follows":
                         progress_event["result"] = result_delta
-                if step != prev_step or result_touch or login_touch or due:
+                if require_saved or step != prev_step or result_touch or login_touch or due:
                     should_flush = True
                     flush_payload = {
                         "step": self._status.progress_step,
@@ -556,7 +564,7 @@ class JobRunner:
                 _publish_job_event("job.log", {"id": job_id, "chunk": log_chunk})
             if should_flush and flush_payload is not None:
                 try:
-                    update_job_progress(
+                    saved = update_job_progress(
                         job_id,
                         step=int(flush_payload["step"]),
                         total=int(flush_payload["total"]),
@@ -564,10 +572,14 @@ class JobRunner:
                         log_summary=str(flush_payload["log"]),
                         result=flush_payload["result"],
                     )
+                    if require_saved and not saved:
+                        raise OSError("没有可写入的任务记录")
                     with self._lock:
                         if self._status.id == job_id:
                             self._last_db_flush_at = time.monotonic()
                 except Exception:
+                    if require_saved:
+                        raise OSError("无法保存任务进度") from None
                     logger.exception("任务进度写库失败 job_id=%s", job_id)
 
         return on_progress
@@ -582,6 +594,7 @@ class JobRunner:
         result: dict[str, Any] | None,
         error_kind: str | None,
         started_mono: float | None = None,
+        cleanup_preview: CleanupPreview | None = None,
     ) -> None:
         finished_at = int(time.time())
         with self._lock:
@@ -615,11 +628,10 @@ class JobRunner:
                     db_ok, compact = True, False
                 elif row and row["state"] == "running":
                     if compact:
-                        # 空间不足也尽量保留已确认的转发编号。只缩减本地回执。
                         flags = {"receipt_incomplete": True}
                         if has_unknown_outcome(result or {}):
                             flags["outcome_unknown"] = True
-                        facts = compact_participation(result or {})
+                        facts = compact_job_facts(result or {})
                         receipt.update(message="本机记录不完整。" + message[:100], log_summary="", result={**facts, **flags})
                     try:
                         db_ok = finish_job(job_id, **receipt)
@@ -659,6 +671,9 @@ class JobRunner:
                 self._status.progress_step = progress_step
                 self._status.progress_total = progress_total
                 self._status.error_kind = error_kind
+                if (cleanup_preview and cleanup_preview.job_id == job_id and cleanup_preview.plan
+                        and state == "success" and not (result or {}).get("receipt_incomplete")):
+                    self._cleanup_preview = cleanup_preview
                 terminal = self._status.to_dict()
         if terminal is not None:
             _publish_job_event("job.terminal", terminal)
@@ -687,6 +702,16 @@ class JobRunner:
             if writer_lock is not None:
                 writer_lock.release()
 
+    def _consume_cleanup_preview_locked(self, job_id: int, params: dict[str, Any]) -> CleanupPreview | None:
+        ref = params.get("preview_id")
+        if params.get("dry_run") is not False:
+            self._cleanup_preview = None
+            return CleanupPreview(ref, job_id) if ref else None
+        if not self._cleanup_preview or self._cleanup_preview.ref != ref:
+            return None
+        preview, self._cleanup_preview = self._cleanup_preview, None
+        return preview
+
     def _run_worker_body(
         self,
         job_id: int,
@@ -698,6 +723,7 @@ class JobRunner:
             job_source = str(self._status.source or "ui")
             account_uid = self._status.account_uid
             capture_uid = self._capture_uid
+            preview = self._consume_cleanup_preview_locked(job_id, params) if action == "clear_follows" else None
             started_mono = time.perf_counter()
             self._run_started_mono = started_mono
         with job_log_context(job_id=job_id, action=action, job_source=job_source):
@@ -738,6 +764,8 @@ class JobRunner:
                 }
                 if account_context is not None:
                     run_kwargs["account_context"] = account_context
+                if preview is not None:
+                    run_kwargs["cleanup_preview"] = preview
                 payload = run_action(action, params, **run_kwargs)
                 if not isinstance(payload, dict):
                     raise RuntimeError("run_action 返回值无效")
@@ -770,7 +798,9 @@ class JobRunner:
                         log = final_log
                 incoming = payload.get("result")
                 current = self.get_status()
-                if isinstance(incoming, dict):
+                if action == "clear_follows" and isinstance(incoming, dict):
+                    result = incoming
+                elif isinstance(incoming, dict):
                     merged = dict(current.result or {})
                     merged.update(incoming)
                     result = merged
@@ -788,6 +818,7 @@ class JobRunner:
                         "business_partial" if result and result.get("partial_failure") else "business"
                     ),
                     started_mono=started_mono,
+                    cleanup_preview=preview,
                 )
             except LoginCancelledError:
                 self._apply_terminal(
@@ -819,6 +850,7 @@ class JobRunner:
                     error_kind="business_partial", started_mono=started_mono,
                 )
             except Exception as exc:
+                checkpoint = interrupted_cleanup(self.get_status().result) if action == "clear_follows" else None
                 if (cancel_event and cancel_event.is_set()) or _is_cancel_exception(exc):
                     cancel_msg = str(exc) if _is_cancel_exception(exc) else "任务已取消"
                     self._apply_terminal(
@@ -826,13 +858,13 @@ class JobRunner:
                         state="cancelled",
                         message=cancel_msg,
                         log=sanitize_log(str(exc)) or cancel_msg,
-                        result=None,
+                        result=checkpoint,
                         error_kind="cancelled",
                         started_mono=started_mono,
                     )
                     return
                 logger.exception("任务失败 job_id=%s action=%s", job_id, action)
-                result = None
+                result = checkpoint
                 if action == "login":
                     current = self.get_status()
                     result = dict(current.result or {})
