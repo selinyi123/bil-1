@@ -45,8 +45,21 @@ python scripts/classify_links.py # 活动链接抽奖类型分类
 python scripts/fetch_activity_info.py # 抽奖活动信息拉取
 python scripts/participate.py # 参与活动（互动/转发/预约）
 python scripts/run_dashboard.py # 本地 Web 控制台
+python scripts/db_backups.py # 列出本机数据库快照
 ```
 
+## `db_backups.py`
+
+在源码根目录运行，使用与控制台相同的用户目录。若之前指定了 `BINGGO_HOME`，请指向原来的用户目录。源码版默认使用仓库根目录。命令不会启动控制台、初始化工作库或读取登录凭据。
+
+```bash
+python scripts/db_backups.py
+python scripts/db_backups.py --rehearse "列表中的完整 id"
+```
+
+第一条按新到旧列出快照的编号、类型、版本、时间和字节数。列表只核对文件属性，不能证明内容可用。第二条在临时副本里核对校验值、完整性和外键，按当前版本升级，再重新打开副本并输出核对结果。请使用完整编号，控制台显示的六位尾号仅供辨认。
+
+命令成功返回 0，演练失败返回 1，参数错误返回 2。原工作库丢失时仍可演练。没有覆盖、下载、重放任务或自动删除快照的选项。
 
 ## `bili_login.py`
 

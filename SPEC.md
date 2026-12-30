@@ -51,9 +51,23 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 - `account_profile_cache(uid 主键)`：账号资料缓存（v3 迁移，不再串号）
 - `source_checkpoints(source_id)`：数据源 checkpoint（cv_id 存 fingerprint）
 - `watch_users` / `message_watch` / `draw_reminder_snapshots` / `watch_sync_snapshots` 等
-- `SchemaMeta(id=1, version=5)` 控制版本门禁，禁止向更高版本的库写入。
+- `SchemaMeta(id=1, version=SCHEMA_VERSION)` 记录库版本。程序支持的版本由 `src/db/schema.py` 定义。
 
-迁移约定：`init_db` 顺序 = 读 schema_meta → 版本高于代码 **在任何写操作前 hard fail**（绝不降级回写）→ 顺序迁移 → `create_all`。schema_meta 行缺失且存在业务表 → 拒绝启动（fail-closed）。
+### 3.1 升级保护与恢复演练
+
+`init_db` 先读版本。未来库、版本记录异常、已有业务表却缺少版本、关键历史表缺失均拒绝启动。读取版本时保留 WAL 中已提交的内容，拒绝后关闭连接不将 WAL 写回主文件。SQLite 可更新共享读状态文件。空库首次建表和正常同版本启动不创建升级快照。
+
+升级旧库时先取得写者锁，再以 `BEGIN IMMEDIATE` 保护版本复核、SQLite 一致性复制和升级。保留当前数据目录下的 `db-backups/`，快照校验不通过时停止升级。所有迁移、建表、主键与列检查、版本和历史内容核对均在提交前完成。v4 生成的清理归属在后续迁移前单独记录摘要。保留已知计数器与现存最大任务编号中的较大者。提交后才启用 WAL，切换失败须告知用户升级已经提交。
+
+快照是私有的 SQLite 文件，可能含个人记录。文件名绑定时间、类型、版本与内容校验值。校验用于发现意外损坏，不能证明文件来自可信来源。失败后重试升级前，只有最新一份升级快照与此次副本内容相同且重新验证通过，才会复用。手动创建独立保存。没有自动清除历史快照的行为，诊断包和迁移包不带出快照目录。
+
+| 控制台入口 | 作用 |
+|---|---|
+| `GET /api/backups` | 只列出可选快照的编号、类型、时间、版本和大小。列表不代表演练通过 |
+| `POST /api/backups` | 不接收路径，手动保存当前版本数据库。任务运行中或写者忙时拒绝 |
+| `POST /api/backups/rehearse` | 只接收 `backup_id`，同样受写保护。返回库版本、各账号参与及回执数、精确转发和旧版转发及关注归属数、活动与任务数、已分配的最大任务编号 |
+
+恢复演练与离线检查命令共用 `rehearse_backup`。在独立临时目录核对文件、SQLite 完整性和外键，用独立连接运行同一套迁移，提交后重新打开并核实记录可读性。保留原有旧标识不改写。无法按账号核对或归属证据异常时演练失败。演练不切换用户目录、不执行工作库启动引导、不重放任务，不覆盖工作库或原快照。清理仍须另做预演和归属检查。
 
 ## 4. 关键机制
 
@@ -333,6 +347,7 @@ Web 控制台（仅 127.0.0.1）浏览与参与 → 定时自动参与 → 中�
 | 11 | 完整成功、降级成功、业务部分失败、取消、内部失败、网络失败、结果未知必须结构化表达，**不得依赖中文 message 判定** | `JobStatus.error_kind`、`job_attention`、`ActionResult.extra` | `test_auto_scheduler.py`、`test_participation_edges.py`、`test_job_events_publish.py`、`test_job_store.py` |
 | 12 | secret 不进 URL 异常、日志、SSE、诊断、前端 storage 或普通响应；Windows 写盘权限失败不得静默 | `log_redact` / `secrets_inventory` / `config_health` | `test_log_redact.py` |
 | 13 | 代码版本、更新 API、Release、installer、构建产物与测试指向同一 SSOT | `app_paths.__version__`、`update_check.GITHUB_REPO` | `test_update_check.py` |
+| 17 | 旧库变更前保存并核验一致快照。升级失败回滚，恢复演练仅写临时副本 | `db.schema.init_db`、`db.backups.create_backup`、`db.recovery.rehearse_backup` | `test_db_upgrade.py`、`test_db_backups.py`、`test_db_rehearsal.py`、`test_backups_api.py` |
 
 ### 8.3 机制判据（新增机制前的准入）
 
