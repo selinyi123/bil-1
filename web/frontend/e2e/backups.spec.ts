@@ -1,0 +1,100 @@
+import { expect, test } from "@playwright/test";
+import { gotoOverview, setE2EState } from "./helpers";
+
+test.beforeEach(async ({ request }) => {
+  await setE2EState(request, { account: "logged_out", llm: "not_ready" });
+});
+
+test("create and rehearse the selected local snapshot without logging in", async ({ page, request }) => {
+  const previous = await request.post("/api/backups");
+  expect(previous.ok()).toBeTruthy();
+  const previousId = (await previous.json()).id;
+  await gotoOverview(page);
+  const select = page.getByLabel("选择演练快照");
+  await expect(select).toHaveValue(previousId);
+  const create = page.getByRole("button", { name: "创建快照" });
+  await create.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#backup-status")).toContainText("快照已保存");
+  const saved = await select.inputValue();
+  expect(saved).not.toEqual(previousId);
+  const sent = page.waitForRequest("**/api/backups/rehearse");
+  await page.locator("#backup-rehearse").click();
+  expect((await sent).postDataJSON()).toEqual({ backup_id: saved });
+  await expect(page.locator("#backup-status")).toContainText("演练通过");
+  await expect(page.locator("#backup-totals")).toContainText("条活动");
+  await select.selectOption(previousId);
+  await expect(page.locator("#backup-report")).toBeHidden();
+  await expect(page.locator("#backup-status")).not.toContainText("通过");
+  await page.locator("#backup-refresh").click();
+  await expect(select).toHaveValue(previousId);
+  await page.reload();
+  await expect(select).toHaveValue(saved);
+});
+
+test("a missing creation response cannot cause a second write on retry", async ({ page }) => {
+  let writes = 0;
+  await page.route("**/api/backups", async route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: [] });
+    writes++;
+    await route.abort();
+  });
+  await gotoOverview(page);
+  const button = page.locator("#backup-create");
+  await expect(button).toBeEnabled();
+  await expect(page.locator("#backup-rehearse")).toBeDisabled();
+  await button.evaluate(element => {
+    (element as HTMLButtonElement).click();
+    (element as HTMLButtonElement).click();
+  });
+  await expect(page.locator("#backup-status")).toContainText("结果未确认");
+  await expect(button).toBeDisabled();
+  await page.locator("#backup-refresh").click();
+  await expect(button).toBeEnabled();
+  expect(writes).toBe(1);
+});
+
+test("a different receipt or a failed drill never leaves a success report", async ({ page, request }) => {
+  const created = await request.post("/api/backups");
+  const backup = await created.json();
+  await gotoOverview(page);
+  const drill = page.locator("#backup-rehearse");
+  await drill.click();
+  await expect(page.locator("#backup-report")).toBeVisible();
+  await page.route("**/api/backups/rehearse", route => route.fulfill({ json: {
+    backup: { ...backup, id: "other" }, activities: 0, jobs: 0, last_job_id: 0, accounts: [],
+    schema_version: backup.schema_version,
+  } }));
+  await drill.click();
+  await expect(page.locator("#backup-status")).toContainText("与所选快照不符");
+  await expect(page.locator("#backup-report")).toBeHidden();
+  await page.route("**/api/backups/rehearse", route => route.fulfill({ status: 400, json: {
+    error: { code: "VALIDATION_ERROR", message: "快照校验值不符，请选择其他快照。" },
+  } }));
+  await drill.click();
+  await expect(page.locator("#backup-status")).toContainText("校验值不符");
+  await expect(drill).toBeEnabled();
+});
+
+test("running jobs allow list refresh but block both backup actions", async ({ page, request }) => {
+  expect((await request.post("/api/backups")).ok()).toBeTruthy();
+  await page.addInitScript(() => { Object.defineProperty(window, "EventSource", { value: undefined }); });
+  const job = { id: 91, action: "refresh_status", state: "running", message: "运行中" };
+  await page.route("**/api/jobs/91", route => route.fulfill({ json: job }));
+  await page.route("**/api/summary", async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.job = job;
+    await route.fulfill({ json });
+  });
+  await gotoOverview(page);
+  await expect(page.locator(".backup-busy")).toBeVisible();
+  await page.locator("#backup-refresh").click();
+  await expect(page.locator("#backup-select")).toBeEnabled();
+  await expect(page.locator("#backup-create")).toBeDisabled();
+  await expect(page.locator("#backup-rehearse")).toBeDisabled();
+  job.state = "success";
+  await expect(page.locator(".backup-busy")).toBeHidden();
+  await expect(page.locator("#backup-create")).toBeEnabled();
+  await expect(page.locator("#backup-rehearse")).toBeEnabled();
+});

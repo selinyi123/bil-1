@@ -472,7 +472,7 @@
                     <div class="project-meta-row">
                       <button type="button" class="btn btn-secondary btn-compact btn-pill" id="copy-user-dir" disabled>复制用户目录</button>
                       <input class="input" id="runtime-home" aria-label="用户目录" readonly hidden>
-                      <span class="caption">备份整个用户目录，保留 config 和 data。请妥善保管其中的登录凭据。</span>
+                      <span class="caption">完整备份请保留 config 和 data。用户目录含登录凭据，请妥善保管。</span>
                     </div>
                   </div>
                   <div class="project-showcase-side-actions">
@@ -483,6 +483,34 @@
                   <span class="caption">bilibinggo · victor · MIT</span>
                 </div>
               </div>
+              <section class="db-backups" aria-labelledby="backup-title">
+                <div class="backup-header">
+                  <h3 id="backup-title">数据库快照</h3>
+                  <span class="caption" id="backup-usage"></span>
+                  <button class="btn btn-ghost btn-compact btn-pill" type="button" id="backup-refresh">刷新列表</button>
+                </div>
+                <p>升级旧库前自动保存快照。恢复演练在临时副本中进行，当前数据库保持不变。</p>
+                <div class="backup-controls">
+                  <select class="input" id="backup-select" aria-label="选择演练快照" aria-describedby="backup-details" disabled></select>
+                  <span class="caption" id="backup-details" hidden></span>
+                  <button class="btn btn-secondary btn-pill" type="button" id="backup-rehearse" data-settings-action="rehearse" disabled>恢复演练</button>
+                  <button class="btn btn-primary btn-pill" type="button" id="backup-create" data-settings-action="backup" disabled>创建快照</button>
+                </div>
+                <p class="backup-busy">任务运行中，结束后可创建快照或演练。</p>
+                <p id="backup-status" role="status" aria-atomic="true">正在读取本机快照…</p>
+                <div id="backup-report" hidden>
+                  <strong id="backup-totals"></strong>
+                  <table aria-label="快照内的参与记录与清理归属">
+                    <thead><tr>
+                      <th scope="col">账号 UID</th><th scope="col">参与记录</th><th scope="col">动作回执</th>
+                      <th scope="col">精确转发</th><th scope="col">旧版转发</th><th scope="col">新增关注</th>
+                    </tr></thead>
+                    <tbody></tbody>
+                  </table>
+                  <p id="backup-description"></p>
+                </div>
+                <span class="caption">快照只包含数据库，保存在数据目录下的 <bdi>db-backups</bdi> 文件夹。含个人记录，请勿外发。</span>
+              </section>
             </article>
           </div>
         </section>
