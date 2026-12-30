@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from collections.abc import Callable
 
@@ -14,6 +15,8 @@ from src.db.models import CleanupOwnershipRow, JobCounterRow, ParticipationActio
 from src.db import models as _models  # noqa: F401
 
 SCHEMA_VERSION = 6
+
+_HISTORY_TABLES = {"activities", "participations", "participation_actions", "jobs"}
 
 _JOB_V2_COLUMNS: tuple[tuple[str, str], ...] = (
     ("label", "TEXT NOT NULL DEFAULT ''"),
@@ -129,6 +132,8 @@ def _read_version(conn: Connection) -> int | None:
             f"数据库 schema_version={version} 高于本程序支持的 {SCHEMA_VERSION}，无法安全启动。"
             "请保留原库，使用支持该版本的 Binggo 打开。"
         )
+    if not _HISTORY_TABLES.issubset(tables) or (version >= 5 and "cleanup_ownership" not in tables):
+        raise RuntimeError("数据库关键记录表缺失，已停止启动。请保留原库，核对数据目录和备份。")
     return version
 
 
@@ -144,6 +149,27 @@ def _check_counter(session: Session) -> None:
         raise RuntimeError("任务编号记录缺失或损坏，无法安全启动。请保留原库并检查备份。")
 
 
+def _history_digest(conn: Connection, source_version: int) -> bytes:
+    digest = hashlib.sha256()
+    names = _HISTORY_TABLES | ({"cleanup_ownership"} if source_version >= 5 else set())
+    for name in sorted(names):
+        table = SQLModel.metadata.tables[name]
+        fields = [column.name for column in table.columns]
+        if name == "jobs":
+            if source_version < 2:
+                for key, _ in _JOB_V2_COLUMNS:
+                    fields.remove(key)
+            if source_version < 4:
+                fields.remove("account_uid")
+        columns = ", ".join(fields)
+        keys = ", ".join(table.primary_key.columns.keys())
+        digest.update(name.encode())
+        for row in conn.exec_driver_sql(f"SELECT {columns} FROM {name} ORDER BY {keys}"):
+            digest.update(repr(tuple(row)).encode())
+            digest.update(b"\n")
+    return digest.digest()
+
+
 def _apply_schema(conn: Connection, version: int | None) -> None:
     if version is None:
         SQLModel.metadata.create_all(conn)
@@ -151,6 +177,9 @@ def _apply_schema(conn: Connection, version: int | None) -> None:
         conn.execute(JobCounterRow.__table__.insert().values(id=1, last_id=0))
         return
 
+    source_version = version
+    if source_version < SCHEMA_VERSION:
+        original = _history_digest(conn, source_version)
     with Session(bind=conn) as session:
         while version < SCHEMA_VERSION:
             migrate = _MIGRATIONS.get(version)
@@ -162,6 +191,9 @@ def _apply_schema(conn: Connection, version: int | None) -> None:
             session.flush()
         _check_counter(session)
     SQLModel.metadata.create_all(conn)
+    if source_version < SCHEMA_VERSION:
+        if _read_version(conn) != SCHEMA_VERSION or _history_digest(conn, source_version) != original:
+            raise RuntimeError("升级后核对失败，版本或历史记录不一致。请保留原库和升级前快照。")
 
 
 def init_db() -> None:

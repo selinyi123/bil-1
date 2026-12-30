@@ -77,3 +77,55 @@ def test_late_failure_rolls_back_every_upgrade_including_ddl(isolated_home):
         assert not db.execute("SELECT name FROM sqlite_master WHERE name IN ('cleanup_ownership','job_counter')").fetchall()
         assert db.execute("SELECT uid,dynamic_id FROM participations").fetchall() == [("204", "741")]
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("damage", [
+    "UPDATE participations SET dynamic_id='742' WHERE uid='204'",
+    "UPDATE participations SET user_status='expired' WHERE uid='204'",
+    "UPDATE participations SET uid='205' WHERE uid='204'",
+    "UPDATE schema_meta SET version=4",
+])
+def test_upgrade_catches_same_count_changes_and_silent_version_drift(isolated_home, damage):
+    _v4()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.execute(f"""CREATE TRIGGER disturb AFTER UPDATE ON schema_meta WHEN NEW.version=6
+                       BEGIN {damage}; END""")
+        db.commit()
+    with pytest.raises(RuntimeError, match="核对|不一致"):
+        init_db()
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
+        assert db.execute("SELECT uid,dynamic_id,user_status FROM participations").fetchall() == [("204", "741", "joined")]
+
+
+@pytest.mark.parametrize("missing", ["activities", "jobs", "participations", "participation_actions", "cleanup_ownership"])
+def test_damaged_current_database_cannot_pass_as_empty_history(isolated_home, missing):
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.execute(f"DROP TABLE {missing}")
+        db.commit()
+    with pytest.raises(RuntimeError, match="缺失"):
+        init_db()
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (missing,)).fetchall()
+
+
+def test_v1_jobs_without_newer_columns_survive_all_migrations(isolated_home):
+    _v4()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.executescript("""
+            UPDATE schema_meta SET version=1;
+            DROP TABLE jobs;
+            CREATE TABLE jobs(id INTEGER PRIMARY KEY, action TEXT, state TEXT, progress_step INTEGER,
+                progress_total INTEGER, message TEXT, log_summary TEXT, created_at INTEGER, started_at INTEGER,
+                finished_at INTEGER);
+            INSERT INTO jobs VALUES(55, 'login', 'success', 1, 1, '旧任务', '摘要', 1, 1, 2);
+        """)
+    init_db()
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT id,message,account_uid,source FROM jobs").fetchall() == [(55, "旧任务", None, "ui")]
+        assert db.execute("SELECT last_id FROM job_counter").fetchall() == [(55,)]
+        assert db.execute("SELECT version FROM schema_meta").fetchall() == [(SCHEMA_VERSION,)]
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
