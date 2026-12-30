@@ -18,7 +18,7 @@ def _v4(*, fail_last_step=False):
         db.execute("DROP TABLE job_counter")
         db.execute("DROP TABLE cleanup_ownership")
         db.execute("UPDATE schema_meta SET version=4")
-        db.execute("INSERT INTO participations(uid, dynamic_id, user_status, updated_at) VALUES ('204','741','joined',7)")
+        db.execute("INSERT INTO participations(uid, dynamic_id, user_status, updated_at) VALUES ('204','741','已参加',7)")
         if fail_last_step:
             db.execute("""CREATE TRIGGER reject_v6 BEFORE UPDATE ON schema_meta WHEN NEW.version=6
                           BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
@@ -96,7 +96,7 @@ def test_upgrade_catches_same_count_changes_and_silent_version_drift(isolated_ho
     reset_engine_for_tests()
     with closing(sqlite3.connect(db_path())) as db:
         assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
-        assert db.execute("SELECT uid,dynamic_id,user_status FROM participations").fetchall() == [("204", "741", "joined")]
+        assert db.execute("SELECT uid,dynamic_id,user_status FROM participations").fetchall() == [("204", "741", "已参加")]
 
 
 @pytest.mark.parametrize("missing", ["activities", "jobs", "participations", "participation_actions", "cleanup_ownership"])
@@ -194,7 +194,7 @@ def test_upgrade_failure_keeps_an_independent_original_backup(isolated_home):
         db.commit()
     with verified_copy(info.id) as (_, path), closing(sqlite3.connect(path)) as old:
         assert old.execute("SELECT version FROM schema_meta").fetchone() == (4,)
-        assert old.execute("SELECT user_status FROM participations").fetchall() == [("joined",)]
+        assert old.execute("SELECT user_status FROM participations").fetchall() == [("已参加",)]
 
 
 def test_restarting_failed_upgrade_reuses_only_an_intact_identical_backup(isolated_home):
@@ -221,3 +221,93 @@ def test_restarting_failed_upgrade_reuses_only_an_intact_identical_backup(isolat
     with pytest.raises(IntegrityError):
         init_db()
     assert len(list_backups()) == 3
+
+
+def test_refuse_future_wal_without_writing_back_committed_frames(isolated_home):
+    reset_engine_for_tests()
+    path = db_path()
+    wal = path.with_name(path.name + "-wal")
+    with closing(sqlite3.connect(path)) as other:
+        other.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+        assert other.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        other.execute("UPDATE schema_meta SET version=?", (SCHEMA_VERSION + 1,))
+        other.commit()
+    before = path.read_bytes(), wal.read_bytes()
+    assert before[1]
+    with pytest.raises(RuntimeError, match="高于"):
+        init_db()
+    reset_engine_for_tests()
+    assert path.read_bytes() == before[0]
+    assert wal.read_bytes() == before[1]
+
+
+@pytest.mark.parametrize("damage", [
+    "UPDATE cleanup_ownership SET uid=CASE uid WHEN '204' THEN '205' ELSE '204' END",
+    "DELETE FROM cleanup_ownership",
+])
+def test_upgrade_guards_newly_derived_cleanup_ownership(isolated_home, damage):
+    from src.db.backups import BackupError, list_backups
+    from src.db.recovery import rehearse_backup
+
+    _v4()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.executemany("""
+            INSERT INTO participation_actions(uid, recorded_at, dynamic_id, lottery_type, status, message,
+                action_text, actions_json, context_snapshot_json) VALUES (?, 1, ?, '', 'joined', '', '', ?, '{}')
+        """, [(str(uid), str(880000000000000000 + uid),
+               '[{"action":"follow","ok":true,"extra":{"newly_followed":true,'
+               '"followed_uid":' + str(uid + 397) + ',"partitioned":true,"tagid":10}}]')
+              for uid in (204, 205)])
+        db.executescript(f"""CREATE TRIGGER disturb AFTER UPDATE ON schema_meta WHEN NEW.version=6
+                             BEGIN {damage}; END""")
+    with pytest.raises(RuntimeError, match="核对|归属"):
+        init_db()
+    reset_engine_for_tests()
+    info, = list_backups()
+    with pytest.raises(BackupError):
+        rehearse_backup(info.id)
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
+        assert db.execute("SELECT COUNT(*) FROM participation_actions").fetchone() == (2,)
+
+
+def test_upgrade_checks_an_existing_counter_even_when_job_history_is_empty(isolated_home):
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.executescript("""
+            UPDATE schema_meta SET version=5;
+            UPDATE job_counter SET last_id=93;
+            CREATE TRIGGER err AFTER UPDATE ON schema_meta WHEN NEW.version=6
+            BEGIN UPDATE job_counter SET last_id=0; END;
+        """)
+    with pytest.raises(RuntimeError, match="编号"):
+        init_db()
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT last_id FROM job_counter").fetchone() == (93,)
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (5,)
+
+
+def test_wal_mode_busy_after_commit_reports_the_committed_upgrade(isolated_home):
+    from sqlalchemy import event
+
+    from src.db import get_engine
+    from src.db.backups import list_backups
+
+    _v4()
+    engine = get_engine()
+    with closing(sqlite3.connect(db_path())) as reader:
+        @event.listens_for(engine, "before_cursor_execute")
+        def block_mode_switch(conn, cursor, statement, parameters, context, executemany):
+            if statement == "PRAGMA journal_mode=WAL":
+                cursor.execute("PRAGMA busy_timeout=10")
+                reader.execute("BEGIN")
+                assert reader.execute("SELECT version FROM schema_meta").fetchone() == (SCHEMA_VERSION,)
+
+        with pytest.raises(RuntimeError, match="已提交.*WAL"):
+            init_db()
+    reset_engine_for_tests()
+    init_db()
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+    assert len(list_backups()) == 1

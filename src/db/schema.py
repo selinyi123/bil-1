@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from collections import Counter
 from collections.abc import Callable
 from contextlib import nullcontext
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, SQLModel, select
 
 from src.db.engine import get_engine
@@ -146,35 +148,32 @@ def _session_table_exists(session: Session, name: str) -> bool:
     ).first() is not None
 
 
-def _check_counter(session: Session) -> None:
-    if _session_table_exists(session, "job_counter"):
-        rows = session.execute(text("SELECT id, last_id FROM job_counter LIMIT 2")).all()
-        if len(rows) == 1 and rows[0][0] == 1:
-            last = rows[0][1]
-            highest = _highest_job_id(session)
-            if type(last) is int and type(highest) is int and 0 <= highest <= last < 2**53 - 1:
-                return
+def _stored_counter(session: Session) -> int | None:
+    if not _session_table_exists(session, "job_counter"):
+        return None
+    rows = session.execute(text("SELECT id, last_id FROM job_counter LIMIT 2")).all()
+    if len(rows) == 1 and type(rows[0][0]) is int and rows[0][0] == 1:
+        last = rows[0][1]
+        if type(last) is int and 0 <= last < 2**53 - 1:
+            return last
     raise RuntimeError("任务编号记录缺失、损坏或已耗尽，无法安全启动。请保留原库并检查备份。")
 
 
-def _history_digest(conn: Connection, source_version: int) -> bytes:
+def _table_digest(conn: Connection, name: str, source_version: int) -> bytes:
+    table = SQLModel.metadata.tables[name]
+    fields = [column.name for column in table.columns]
+    if name == "jobs":
+        if source_version < 2:
+            for key, _ in _JOB_V2_COLUMNS:
+                fields.remove(key)
+        if source_version < 4:
+            fields.remove("account_uid")
+    columns = ", ".join(fields)
+    keys = ", ".join(table.primary_key.columns.keys())
     digest = hashlib.sha256()
-    names = _HISTORY_TABLES | ({"cleanup_ownership"} if source_version >= 5 else set())
-    for name in sorted(names):
-        table = SQLModel.metadata.tables[name]
-        fields = [column.name for column in table.columns]
-        if name == "jobs":
-            if source_version < 2:
-                for key, _ in _JOB_V2_COLUMNS:
-                    fields.remove(key)
-            if source_version < 4:
-                fields.remove("account_uid")
-        columns = ", ".join(fields)
-        keys = ", ".join(table.primary_key.columns.keys())
-        digest.update(name.encode())
-        for row in conn.exec_driver_sql(f"SELECT {columns} FROM {name} ORDER BY {keys}"):
-            digest.update(repr(tuple(row)).encode())
-            digest.update(b"\n")
+    for row in conn.exec_driver_sql(f"SELECT {columns} FROM {name} ORDER BY {keys}"):
+        digest.update(repr(tuple(row)).encode())
+        digest.update(b"\n")
     return digest.digest()
 
 
@@ -186,45 +185,76 @@ def _apply_schema(conn: Connection, version: int | None) -> None:
         return
 
     source_version = version
-    if source_version < SCHEMA_VERSION:
-        original = _history_digest(conn, source_version)
+    upgrade = source_version < SCHEMA_VERSION
     with Session(bind=conn) as session:
+        highest = _highest_job_id(session)
+        stored = _stored_counter(session)
+        if type(highest) is not int or highest < 0 or (not upgrade and (stored is None or stored < highest)):
+            raise RuntimeError("任务编号记录缺失或损坏，无法安全启动。请保留原库并检查备份。")
+        if upgrade:
+            expected = max(highest, stored or 0)
+            tables = _HISTORY_TABLES | ({"cleanup_ownership"} if version >= 5 else set())
+            original = {name: _table_digest(conn, name, source_version) for name in tables}
         while version < SCHEMA_VERSION:
             migrate = _MIGRATIONS.get(version)
             if migrate is None:
                 raise RuntimeError(f"缺少 schema 迁移：{version} -> {version + 1}")
             migrate(session)
+            session.flush()
+            if version == 4:
+                original["cleanup_ownership"] = _table_digest(conn, "cleanup_ownership", source_version)
             version += 1
             session.execute(text("UPDATE schema_meta SET version=:v WHERE id=1"), {"v": version})
-            session.flush()
-        _check_counter(session)
+        if upgrade and _stored_counter(session) != expected:
+            raise RuntimeError("升级后任务编号与升级前不一致，已停止升级。")
+
     SQLModel.metadata.create_all(conn)
-    if source_version < SCHEMA_VERSION:
+    if upgrade:
         from src.db.backups import check_integrity
 
         check_integrity(conn.connection.driver_connection)
-        if _read_version(conn) != SCHEMA_VERSION or _history_digest(conn, source_version) != original:
+        if _read_version(conn) != SCHEMA_VERSION or any(
+            _table_digest(conn, name, source_version) != before for name, before in original.items()
+        ):
             raise RuntimeError("升级后核对失败，版本或历史记录不一致。请保留原库和升级前快照。")
+
+
+def _initialize(conn: Connection) -> None:
+    version = _read_version(conn)
+    upgrade = version is not None and version < SCHEMA_VERSION
+    with writer_lock(owner="db:upgrade") if upgrade else nullcontext():
+        if version != SCHEMA_VERSION:
+            # sqlite3 的默认事务模式不会在 DDL 前自动 BEGIN。
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            if version != _read_version(conn):
+                raise RuntimeError("数据库版本刚刚发生变化，请核对是否有其他实例正在升级。")
+        if upgrade:
+            from src.db.backups import BackupError, create_backup
+
+            try:
+                create_backup(kind="upgrade", expected_version=version)
+            except BackupError as exc:
+                raise RuntimeError(f"升级前快照未保存，原库尚未升级。{exc}") from None
+        _apply_schema(conn, version)
+        conn.commit()
+        try:
+            mode = conn.exec_driver_sql("PRAGMA journal_mode=WAL").scalar_one()
+            if mode != "wal":
+                raise RuntimeError()
+        except (SQLAlchemyError, RuntimeError):
+            status = "数据库升级已提交，" if upgrade else ""
+            raise RuntimeError(f"{status}无法启用 WAL 日志。请关闭占用数据库的程序后重新启动。") from None
 
 
 def init_db() -> None:
     """先核验版本。新库建表和旧库的全部升级步骤各在单个 SQLite 事务中完成。"""
     with get_engine().connect() as conn:
-        version = _read_version(conn)
-        upgrade = version is not None and version < SCHEMA_VERSION
-        with writer_lock(owner="db:upgrade") if upgrade else nullcontext():
-            if version != SCHEMA_VERSION:
-                # sqlite3 的默认事务模式不会在 DDL 前自动 BEGIN。
-                conn.exec_driver_sql("BEGIN IMMEDIATE")
-                if version != _read_version(conn):
-                    raise RuntimeError("数据库版本刚刚发生变化，请核对是否有其他实例正在升级。")
-            if upgrade:
-                from src.db.backups import BackupError, create_backup
-
-                try:
-                    create_backup(kind="upgrade", expected_version=version)
-                except BackupError as exc:
-                    raise RuntimeError(f"升级前快照未保存，原库尚未升级。{exc}") from None
-            _apply_schema(conn, version)
-            conn.commit()
-        conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+        # SQLite 关闭最后一个可写连接时会将 WAL 写回主库，拒绝高版本库时也会触发。
+        db = conn.connection.driver_connection
+        db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+        try:
+            _initialize(conn)
+        except BaseException:
+            conn.invalidate()
+            raise
+        db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
