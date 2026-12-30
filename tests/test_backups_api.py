@@ -19,7 +19,7 @@ def test_manual_snapshot_and_drill_are_local_and_do_not_require_login(isolated_h
     assert client.get(API).json() == [] and not folder.exists()
     (isolated_home / "config" / "local.txt").write_text("config-marker", encoding="utf-8")
     with closing(sqlite3.connect(db_path())) as db:
-        db.execute("INSERT INTO participations VALUES('123','982','joined',3,'private-source-marker')")
+        db.execute("INSERT INTO participations VALUES('123','880000000000000982','已参加',3,'private-source-marker')")
         db.commit()
         made = client.post(API, json={})
         assert made.status_code == 200

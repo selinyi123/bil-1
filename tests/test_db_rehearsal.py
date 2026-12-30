@@ -21,19 +21,19 @@ def _manual():
 
 def _save_v4():
     with session_scope() as session:
-        session.add(ActivityRow(dynamic_id="741", payload_json='{"info":"private-text"}'))
+        session.add(ActivityRow(dynamic_id="880000000000000741", payload_json='{"info":"private-text"}'))
         session.add(JobRow(id=81, action="participate", state="running", message="hidden-log"))
-        session.add(ParticipationRow(uid="204", dynamic_id="741", user_status="joined"))
-        session.add(ParticipationRow(uid="205", dynamic_id="741", user_status="joined"))
-        session.add(ParticipationRow(uid=LEGACY_PARTICIPATION_UID, dynamic_id="745", user_status="unknown"))
+        session.add(ParticipationRow(uid="204", dynamic_id="880000000000000741", user_status="已参加"))
+        session.add(ParticipationRow(uid="205", dynamic_id="880000000000000741", user_status="已参加"))
+        session.add(ParticipationRow(uid=LEGACY_PARTICIPATION_UID, dynamic_id="880000000000000745", user_status="未参加"))
         for uid, dynamic_id, actions in [
-            ("204", "741", [
-                {"action": "repost", "ok": True, "extra": {"created_dynamic_id": "980"}},
+            ("204", "880000000000000741", [
+                {"action": "repost", "ok": True, "extra": {"created_dynamic_id": "910000000000000980"}},
                 {"action": "follow", "ok": True, "extra": {"newly_followed": True,
                  "followed_uid": 276, "partitioned": True, "tagid": 10}},
             ]),
-            ("205", "741", [{"action": "repost", "ok": True, "detail": "成功"}]),
-            ("206", "742", [{"action": "follow", "ok": True}]),
+            ("205", "880000000000000741", [{"action": "repost", "ok": True, "detail": "成功"}]),
+            ("206", "880000000000000742", [{"action": "follow", "ok": True}]),
         ]:
             session.add(ParticipationActionRow(
                 uid=uid, dynamic_id=dynamic_id, status="joined", message="hidden-log",
@@ -61,7 +61,7 @@ def test_rehearsal_checks_each_uid_and_uses_only_the_frozen_backup(isolated_home
             DELETE FROM participations;
             DELETE FROM jobs;
             UPDATE job_counter SET last_id=93;
-            INSERT INTO cleanup_ownership VALUES('207', 'repost', '990', '747', NULL);
+            INSERT INTO cleanup_ownership VALUES('207', 'repost', '910000000000000990', '880000000000000747', NULL);
         """)
     latest = _manual()
     home = os.environ.get("BINGGO_HOME")
@@ -80,7 +80,7 @@ def test_rehearsal_checks_each_uid_and_uses_only_the_frozen_backup(isolated_home
         (LEGACY_PARTICIPATION_UID, 1, 0, 0, 0, 0),
     ]
     report = str(asdict(result))
-    assert "hidden-log" not in report and "private-text" not in report and "980" not in report.split("'accounts':")[-1]
+    assert "hidden-log" not in report and "private-text" not in report and "910000000000000980" not in report.split("'accounts':")[-1]
     current = rehearse_backup(latest.id)
     assert current.jobs == 0 and current.last_job_id == 93
     assert sum(a.participations for a in current.accounts) == 0
@@ -111,7 +111,7 @@ def test_rehearsal_does_not_need_a_live_database(isolated_home):
     "ALTER TABLE participation_actions DROP COLUMN actions_json",
     "DROP TABLE cleanup_ownership",
     "INSERT INTO cleanup_ownership VALUES('205','bad','50','700',NULL)",
-    "INSERT INTO participations VALUES('invalid-private-text','741','joined',1,NULL)",
+    "INSERT INTO participations VALUES('invalid-private-text','880000000000000741','已参加',1,NULL)",
 ])
 def test_sqlite_integrity_alone_cannot_certify_business_data(isolated_home, damage):
     from src.db.recovery import rehearse_backup
@@ -180,3 +180,78 @@ def test_offline_command_without_working_db_or_server(isolated_home):
     assert bad.returncode == 1 and "untrusted" not in bad.stderr
     assert run("--apply").returncode == 2
     assert not db_path().exists() and list_backups() == [info]
+
+
+def test_drill_agrees_with_participation_and_cleanup_readers(isolated_home):
+    from src.clear_follows import _ownership
+    from src.db.recovery import rehearse_backup
+    from src.participation_log import load_action_entries_for_uid
+    from src.participation_store import load_participations_for_uid
+
+    info = _save_v4()
+    result = rehearse_backup(info.id)
+    for totals in result.accounts:
+        uid = totals.uid
+        assert totals.participations == len(load_participations_for_uid(uid))
+        assert totals.receipts == len(load_action_entries_for_uid(uid))
+        actual = list(_ownership(uid).values())
+        assert totals.reposts == sum(entry.kind == "repost" for entry in actual)
+        assert totals.follows == sum(entry.kind == "follow" for entry in actual)
+        assert totals.legacy_reposts == sum(entry.kind == "legacy_repost" for entry in actual)
+
+
+@pytest.mark.parametrize("damage", [
+    "UPDATE participations SET user_status='joined'",
+    "UPDATE participations SET updated_at='not-an-integer'",
+    "UPDATE participation_actions SET actions_json='[{'",
+    "UPDATE participation_actions SET actions_json='[1]'",
+    "UPDATE participation_actions SET context_snapshot_json='['",
+    "UPDATE cleanup_ownership SET tagid=NULL WHERE kind='follow'",
+    "UPDATE cleanup_ownership SET target_id='bad' WHERE kind='follow'",
+    "UPDATE cleanup_ownership SET target_id=dynamic_id WHERE kind='repost'",
+    "UPDATE cleanup_ownership SET target_id='999' WHERE kind='legacy_repost'",
+    """ALTER TABLE participations RENAME TO original;
+       CREATE TABLE participations AS SELECT * FROM original;
+       INSERT INTO participations SELECT * FROM original;
+       DROP TABLE original;""",
+])
+def test_drill_rejects_unusable_history_even_if_sqlite_accepts_it(isolated_home, damage):
+    from src.db.recovery import rehearse_backup
+
+    _save_v4()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.executescript(damage)
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    info = _manual()
+    with pytest.raises(BackupError):
+        rehearse_backup(info.id)
+    assert len(list_backups()) == 2
+
+
+@pytest.mark.parametrize("damage", [
+    "ALTER TABLE watch_users DROP COLUMN name",
+    "UPDATE participation_actions SET actions_json='[{'",
+    "UPDATE participation_actions SET actions_json=replace(actions_json, '10}', '18446744073709551616}')",
+])
+def test_upgrade_and_drill_agree_on_damaged_v4_before_commit(isolated_home, damage):
+    from src.db.recovery import rehearse_backup
+
+    _save_v4()
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.executescript("""
+            DROP TABLE cleanup_ownership;
+            DROP TABLE job_counter;
+            UPDATE schema_meta SET version=4;
+        """)
+        db.executescript(damage)
+    with pytest.raises(RuntimeError):
+        init_db()
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
+    info = list_backups()[0]
+    with pytest.raises(BackupError) as error:
+        rehearse_backup(info.id)
+    assert "18446744073709551616" not in str(error.value)
+    assert str(isolated_home) not in str(error.value)

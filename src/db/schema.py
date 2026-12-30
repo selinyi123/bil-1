@@ -13,6 +13,7 @@ from sqlmodel import Session, SQLModel, select
 
 from src.db.engine import get_engine
 from src.db.models import CleanupOwnershipRow, JobCounterRow, ParticipationActionRow, SchemaMeta
+from src.db.validation import check_layout, checked_actions
 from src.writer_lock import writer_lock
 
 # 确保全部表注册到 metadata
@@ -82,7 +83,6 @@ def migrate_v3_to_v4(session: Session) -> None:
 def migrate_v4_to_v5(session: Session) -> None:
     """仅在升级时接纳旧源 ID，历史关注缺少新增与分区证据，不反推归属。"""
     from src.db.cleanup_ownership import record_ownership
-    from src.db.json_cols import loads_json
 
     CleanupOwnershipRow.__table__.create(session.connection(), checkfirst=True)
     if not _session_table_exists(session, "participation_actions"):
@@ -90,11 +90,9 @@ def migrate_v4_to_v5(session: Session) -> None:
     rows = session.exec(select(ParticipationActionRow)).all()
     counts = Counter((row.uid, row.dynamic_id) for row in rows)
     for row in rows:
-        actions = loads_json(row.actions_json)
-        if isinstance(actions, list):
-            # 同源多条历史记录无法唯一定位。精确 ID 清理后也不能重新启用源 ID。
-            legacy = row.status == "joined" and counts[row.uid, row.dynamic_id] == 1
-            record_ownership(session, row.uid, row.dynamic_id, actions, legacy=legacy)
+        actions = checked_actions(row.actions_json, row.context_snapshot_json)
+        allow_legacy_source_fallback = row.status == "joined" and counts[row.uid, row.dynamic_id] == 1
+        record_ownership(session, row.uid, row.dynamic_id, actions, legacy=allow_legacy_source_fallback)
 
 
 def migrate_v5_to_v6(session: Session) -> None:
@@ -199,8 +197,11 @@ def _apply_schema(conn: Connection, version: int | None) -> None:
             migrate = _MIGRATIONS.get(version)
             if migrate is None:
                 raise RuntimeError(f"缺少 schema 迁移：{version} -> {version + 1}")
-            migrate(session)
-            session.flush()
+            try:
+                migrate(session)
+                session.flush()
+            except (OverflowError, ValueError, RecursionError):
+                raise RuntimeError("旧库记录格式异常，已停止升级。请保留原库并检查备份。") from None
             if version == 4:
                 original["cleanup_ownership"] = _table_digest(conn, "cleanup_ownership", source_version)
             version += 1
@@ -209,6 +210,7 @@ def _apply_schema(conn: Connection, version: int | None) -> None:
             raise RuntimeError("升级后任务编号与升级前不一致，已停止升级。")
 
     SQLModel.metadata.create_all(conn)
+    check_layout(conn)
     if upgrade:
         from src.db.backups import check_integrity
 
@@ -238,10 +240,10 @@ def _initialize(conn: Connection) -> None:
         _apply_schema(conn, version)
         conn.commit()
         try:
-            mode = conn.exec_driver_sql("PRAGMA journal_mode=WAL").scalar_one()
-            if mode != "wal":
-                raise RuntimeError()
-        except (SQLAlchemyError, RuntimeError):
+            wal_enabled = conn.exec_driver_sql("PRAGMA journal_mode=WAL").scalar_one() == "wal"
+        except SQLAlchemyError:
+            wal_enabled = False
+        if not wal_enabled:
             status = "数据库升级已提交，" if upgrade else ""
             raise RuntimeError(f"{status}无法启用 WAL 日志。请关闭占用数据库的程序后重新启动。") from None
 

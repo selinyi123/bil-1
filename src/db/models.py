@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional, get_args
 
 from sqlalchemy import Column, Index, Text
 from sqlmodel import Field, SQLModel
+
+ParticipationStatus = Literal["已参加", "未参加"]
+PARTICIPATION_STATUSES = get_args(ParticipationStatus)
 
 
 class SchemaMeta(SQLModel, table=True):

@@ -1,4 +1,3 @@
-"""在本次演练独占的副本上迁移，重新打开后只报告统计数字。"""
 from __future__ import annotations
 
 import sqlite3
@@ -9,11 +8,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
-from sqlmodel import SQLModel
 
 from src.db.backups import BackupError, BackupInfo, check_integrity, verified_copy
 from src.db.schema import SCHEMA_VERSION, _apply_schema, _read_version
-from src.db.uids import LEGACY_PARTICIPATION_UID
+from src.db.validation import check_report_data
 
 
 @dataclass(frozen=True)
@@ -38,28 +36,18 @@ class Rehearsal:
 
 def _account_totals(conn: Connection) -> tuple[AccountTotals, ...]:
     rows = conn.exec_driver_sql("""
-        SELECT uid, SUM(participations), SUM(receipts), SUM(reposts), SUM(legacy), SUM(follows), SUM(other)
+        SELECT uid, SUM(participations), SUM(receipts), SUM(reposts), SUM(legacy), SUM(follows)
         FROM (
-            SELECT uid, COUNT(*) participations, 0 receipts, 0 reposts, 0 legacy, 0 follows, 0 other
+            SELECT uid, COUNT(*) participations, 0 receipts, 0 reposts, 0 legacy, 0 follows
               FROM participations GROUP BY uid
             UNION ALL
-            SELECT uid, 0, COUNT(*), 0, 0, 0, 0 FROM participation_actions GROUP BY uid
+            SELECT uid, 0, COUNT(*), 0, 0, 0 FROM participation_actions GROUP BY uid
             UNION ALL
-            SELECT uid, 0, 0, SUM(kind='repost'), SUM(kind='legacy_repost'), SUM(kind='follow'),
-                   SUM(kind NOT IN ('repost', 'legacy_repost', 'follow'))
+            SELECT uid, 0, 0, SUM(kind='repost'), SUM(kind='legacy_repost'), SUM(kind='follow')
               FROM cleanup_ownership GROUP BY uid
         ) GROUP BY uid ORDER BY uid
     """)
-    accounts = []
-    for uid, participations, receipts, reposts, legacy, follows, other in rows:
-        if uid != LEGACY_PARTICIPATION_UID and not (
-            isinstance(uid, str) and uid.isascii() and uid.isdecimal() and len(uid) <= 20
-        ):
-            raise BackupError("账号标识异常，无法按账号核对记录。")
-        if other:
-            raise BackupError("存在无法识别的清理归属记录。")
-        accounts.append(AccountTotals(uid, participations, receipts, reposts, legacy, follows))
-    return tuple(accounts)
+    return tuple(AccountTotals(*row) for row in rows)
 
 
 def _rehearse(info: BackupInfo, path: Path) -> Rehearsal:
@@ -86,8 +74,7 @@ def _rehearse(info: BackupInfo, path: Path) -> Rehearsal:
         check_integrity(conn.connection.driver_connection)
         if _read_version(conn) != SCHEMA_VERSION:
             raise BackupError("演练副本未升级至当前版本。")
-        for table in SQLModel.metadata.sorted_tables:
-            conn.execute(table.select().limit(0))
+        check_report_data(conn)
         return Rehearsal(
             backup=info,
             schema_version=SCHEMA_VERSION,
@@ -104,5 +91,5 @@ def rehearse_backup(backup_id: str) -> Rehearsal:
             return _rehearse(info, path)
         except BackupError:
             raise
-        except (SQLAlchemyError, sqlite3.Error, RuntimeError, ValueError, TypeError, OSError):
+        except (SQLAlchemyError, sqlite3.Error, RuntimeError, ValueError, TypeError, OSError, OverflowError):
             raise BackupError("副本升级或记录核对未通过。请核对版本，或选择其他快照重试。") from None

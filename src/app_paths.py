@@ -193,9 +193,16 @@ def ensure_user_dirs() -> None:
                     dst = config_dir / item.name
                     if not dst.exists():
                         shutil.copy2(item, dst)
+        from sqlalchemy.exc import SQLAlchemyError
+
         from src.db import init_db
 
-        init_db()
+        try:
+            init_db()
+        except SQLAlchemyError:
+            raise RuntimeError(
+                "无法打开或升级数据库。请保留原库和升级前快照，检查磁盘空间、目录权限和其他程序占用。"
+            ) from None
         _SEEDED = True
         _bootstrap_user_data()
 

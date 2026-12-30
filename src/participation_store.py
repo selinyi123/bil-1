@@ -6,12 +6,10 @@ from typing import Literal
 
 from sqlmodel import select
 
-from src.db.models import ParticipationRow
+from src.db.models import PARTICIPATION_STATUSES, ParticipationRow, ParticipationStatus
 from src.db.session import session_scope
 from src.db.uids import participation_uid
 from src.user_data_lock import user_data_thread_lock
-
-ParticipationStatus = Literal["已参加", "未参加"]
 
 
 @dataclass
@@ -31,7 +29,7 @@ def load_participations_for_uid(uid: str | int) -> dict[str, ParticipationRecord
         rows = session.exec(select(ParticipationRow).where(ParticipationRow.uid == uid)).all()
         result: dict[str, ParticipationRecord] = {}
         for row in rows:
-            if row.user_status not in ("已参加", "未参加"):
+            if row.user_status not in PARTICIPATION_STATUSES:
                 continue
             result[str(row.dynamic_id)] = ParticipationRecord(
                 dynamic_id=str(row.dynamic_id),

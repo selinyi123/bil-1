@@ -1,4 +1,3 @@
-"""启动门禁、快照发布顺序和升级事务。仅使用 isolated_home 下的独立文件。"""
 from __future__ import annotations
 
 import sqlite3
@@ -311,3 +310,17 @@ def test_wal_mode_busy_after_commit_reports_the_committed_upgrade(isolated_home)
     with closing(sqlite3.connect(db_path())) as db:
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
     assert len(list_backups()) == 1
+
+
+def test_startup_failure_explains_the_next_step_without_raw_database_errors(isolated_home, monkeypatch):
+    from src import app_paths
+    from src.db.backups import list_backups
+
+    _v4(fail_last_step=True)
+    monkeypatch.setattr(app_paths, "_SEEDED", False)
+    with pytest.raises(RuntimeError, match="快照") as error:
+        app_paths.ensure_user_dirs()
+    assert "interrupted" not in str(error.value) and "UPDATE" not in str(error.value)
+    assert not app_paths._SEEDED and len(list_backups()) == 1
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
