@@ -59,6 +59,7 @@ from web.api_errors import (
     require_matching_uid,
 )
 from web.auto_scheduler import auto_scheduler
+from web.backups import router as backups_router
 from web.job_runner import runner
 from web.product_routes import install_product_routes
 from web.schemas import (
@@ -146,6 +147,7 @@ from web.local_guard import LocalControlPlaneGuard
 
 app.add_middleware(LocalControlPlaneGuard)
 register_exception_handlers(app)
+app.include_router(backups_router)
 install_product_routes(app)
 
 _JOB_REQUIRES_LOGIN = frozenset(
