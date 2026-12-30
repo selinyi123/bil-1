@@ -126,7 +126,8 @@ def _read_version(conn: Connection) -> int | None:
     rows = conn.exec_driver_sql("SELECT id, version FROM schema_meta LIMIT 2").all() if "schema_meta" in tables else []
     if not rows and not (tables - {"schema_meta"}):
         return None
-    if len(rows) != 1 or rows[0][0] != 1 or type(rows[0][1]) is not int or rows[0][1] < 1:
+    if (len(rows) != 1 or type(rows[0][0]) is not int or rows[0][0] != 1
+            or type(rows[0][1]) is not int or rows[0][1] < 1):
         raise RuntimeError("数据库版本元数据缺失或损坏，已停止启动。请保留原库，核对数据目录和备份。")
     version = rows[0][1]
     if version > SCHEMA_VERSION:
@@ -146,9 +147,14 @@ def _session_table_exists(session: Session, name: str) -> bool:
 
 
 def _check_counter(session: Session) -> None:
-    counter = session.get(JobCounterRow, 1) if _session_table_exists(session, "job_counter") else None
-    if counter is None or type(counter.last_id) is not int or counter.last_id < _highest_job_id(session):
-        raise RuntimeError("任务编号记录缺失或损坏，无法安全启动。请保留原库并检查备份。")
+    if _session_table_exists(session, "job_counter"):
+        rows = session.execute(text("SELECT id, last_id FROM job_counter LIMIT 2")).all()
+        if len(rows) == 1 and rows[0][0] == 1:
+            last = rows[0][1]
+            highest = _highest_job_id(session)
+            if type(last) is int and type(highest) is int and 0 <= highest <= last < 2**53 - 1:
+                return
+    raise RuntimeError("任务编号记录缺失、损坏或已耗尽，无法安全启动。请保留原库并检查备份。")
 
 
 def _history_digest(conn: Connection, source_version: int) -> bytes:
@@ -194,6 +200,9 @@ def _apply_schema(conn: Connection, version: int | None) -> None:
         _check_counter(session)
     SQLModel.metadata.create_all(conn)
     if source_version < SCHEMA_VERSION:
+        from src.db.backups import check_integrity
+
+        check_integrity(conn.connection.driver_connection)
         if _read_version(conn) != SCHEMA_VERSION or _history_digest(conn, source_version) != original:
             raise RuntimeError("升级后核对失败，版本或历史记录不一致。请保留原库和升级前快照。")
 
