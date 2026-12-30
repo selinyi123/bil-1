@@ -4,9 +4,10 @@ from collections import Counter
 from collections.abc import Callable
 
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 from sqlmodel import Session, SQLModel, select
 
-from src.db.engine import db_path, get_engine
+from src.db.engine import get_engine
 from src.db.models import CleanupOwnershipRow, JobCounterRow, ParticipationActionRow, SchemaMeta
 
 # 确保全部表注册到 metadata
@@ -113,101 +114,64 @@ _MIGRATIONS: dict[int, Callable[[Session], None]] = {
 }
 
 
-def _schema_newer_than_code_error(recorded: int) -> RuntimeError:
-    from src.db.engine import db_path
-
-    db = db_path()
-    return RuntimeError(
-        f"数据库 schema_version={recorded} 高于本程序支持的 {SCHEMA_VERSION}，无法安全启动。\n\n"
-        f"数据库文件：{db}\n\n"
-        "请先安装最新版 Release，并完全退出 Binggo（任务管理器结束所有 Binggo.exe）后重试。\n"
-        "若仍失败：备份上述 data 文件夹后删除 binggo.db，再启动（会丢失本地活动库，Cookie 仍在 config）。"
-    )
-
-
-def _table_exists(engine, name: str) -> bool:
-    with engine.connect() as conn:
-        return (
-            conn.execute(
-                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name=:name"),
-                {"name": name},
-            ).fetchone()
-            is not None
+def _read_version(conn: Connection) -> int | None:
+    tables = {row[0] for row in conn.exec_driver_sql(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+    )}
+    rows = conn.exec_driver_sql("SELECT id, version FROM schema_meta LIMIT 2").all() if "schema_meta" in tables else []
+    if not rows and not (tables - {"schema_meta"}):
+        return None
+    if len(rows) != 1 or rows[0][0] != 1 or type(rows[0][1]) is not int or rows[0][1] < 1:
+        raise RuntimeError("数据库版本元数据缺失或损坏，已停止启动。请保留原库，核对数据目录和备份。")
+    version = rows[0][1]
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"数据库 schema_version={version} 高于本程序支持的 {SCHEMA_VERSION}，无法安全启动。"
+            "请保留原库，使用支持该版本的 Binggo 打开。"
         )
+    return version
 
 
 def _session_table_exists(session: Session, name: str) -> bool:
-    """在既有事务连接内探测业务表是否存在（避免额外开连接/死锁风险）。"""
-    conn = session.connection()
-    return (
-        conn.execute(
-            text("SELECT 1 FROM sqlite_master WHERE type='table' AND name=:name"),
-            {"name": name},
-        ).fetchone()
-        is not None
-    )
+    return session.execute(
+        text("SELECT 1 FROM sqlite_master WHERE type='table' AND name=:name"), {"name": name},
+    ).first() is not None
+
+
+def _check_counter(session: Session) -> None:
+    counter = session.get(JobCounterRow, 1) if _session_table_exists(session, "job_counter") else None
+    if counter is None or type(counter.last_id) is not int or counter.last_id < _highest_job_id(session):
+        raise RuntimeError("任务编号记录缺失或损坏，无法安全启动。请保留原库并检查备份。")
+
+
+def _apply_schema(conn: Connection, version: int | None) -> None:
+    if version is None:
+        SQLModel.metadata.create_all(conn)
+        conn.execute(SchemaMeta.__table__.insert().values(id=1, version=SCHEMA_VERSION))
+        conn.execute(JobCounterRow.__table__.insert().values(id=1, last_id=0))
+        return
+
+    with Session(bind=conn) as session:
+        while version < SCHEMA_VERSION:
+            migrate = _MIGRATIONS.get(version)
+            if migrate is None:
+                raise RuntimeError(f"缺少 schema 迁移：{version} -> {version + 1}")
+            migrate(session)
+            version += 1
+            session.execute(text("UPDATE schema_meta SET version=:v WHERE id=1"), {"v": version})
+            session.flush()
+        _check_counter(session)
+    SQLModel.metadata.create_all(conn)
 
 
 def init_db() -> None:
-    """创建表结构并执行 schema_version 迁移。可重复调用。
-
-    顺序保证（forward-compat 不变量，P1）：
-    1. 原生 SQL 探测 schema_meta 表（不经过 ORM，此阶段零写）；
-    2. 表不存在 → 全新库：create_all + 写入当前版本；
-    3. meta 版本高于代码 → 直接 hard fail —— 在此之前不执行任何写操作，
-       也绝不把未来版本"纠正"回旧版本；
-    4. 版本低于代码 → 顺序执行迁移，逐级递增版本；
-    5. 末尾 create_all 幂等补建迁移未覆盖的缺失表/索引。
-    """
-    engine = get_engine()
-    if not _table_exists(engine, "schema_meta"):
-        # 全新库：先建表再写版本号（此时无任何旧数据可破坏）
-        SQLModel.metadata.create_all(engine)
-        with Session(engine) as session:
-            session.add(SchemaMeta(id=1, version=SCHEMA_VERSION))
-            session.add(JobCounterRow())
-            session.commit()
-        return
-
-    with Session(engine) as session:
-        row = session.get(SchemaMeta, 1)
-        if row is None:
-            # 异常态：meta 表存在但无记录。若已有业务表则说明是元数据损坏的
-            # 旧库——fail-closed 拒绝启动，绝不把旧库错误标记为最新版本；
-            # 若确认无任何业务表（真全新库/半初始化）→ 正常补齐并建表。
-            for table in ("jobs", "job_counter", "activities", "participation_actions", "cleanup_ownership"):
-                if _session_table_exists(session, table):
-                    raise RuntimeError(
-                        f"数据库 schema_meta 元数据缺失但存在业务表（{table}），"
-                        "元数据已损坏，拒绝启动。\n\n"
-                        f"数据库文件：{db_path()}\n\n"
-                        "请备份 data 文件夹后删除 binggo.db 再启动，"
-                        "或先安装最新版 Release 后重试。"
-                    )
-            migrate_v5_to_v6(session)
-            session.add(SchemaMeta(id=1, version=SCHEMA_VERSION))
-            session.commit()
-        else:
-            current = int(row.version)
-            if current > SCHEMA_VERSION:
-                # 未来版本：在任何写操作之前拒绝打开
-                raise _schema_newer_than_code_error(current)
-            if current >= 6:
-                counter = session.get(JobCounterRow, 1) if _session_table_exists(session, "job_counter") else None
-                if counter is None or type(counter.last_id) is not int or counter.last_id < _highest_job_id(session):
-                    raise RuntimeError("任务编号记录缺失或损坏，无法安全启动。请保留原库并检查备份。")
-            while current < SCHEMA_VERSION:
-                migrate = _MIGRATIONS.get(current)
-                if migrate is None:
-                    raise RuntimeError(f"缺少 schema 迁移：{current} -> {current + 1}")
-                migrate(session)
-                current += 1
-                meta = session.get(SchemaMeta, 1)
-                if meta is None:
-                    session.add(SchemaMeta(id=1, version=current))
-                else:
-                    meta.version = current
-                session.commit()
-
-    # 迁移完成后补建缺失表/索引（幂等；对"刚迁移完"的库是安全的）
-    SQLModel.metadata.create_all(engine)
+    """先核验版本。新库建表和旧库的全部升级步骤各在单个 SQLite 事务中完成。"""
+    with get_engine().connect() as conn:
+        version = _read_version(conn)
+        if version != SCHEMA_VERSION:
+            # sqlite3 的默认事务模式不会在 DDL 前自动 BEGIN。
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+            version = _read_version(conn)
+        _apply_schema(conn, version)
+        conn.commit()
+        conn.exec_driver_sql("PRAGMA journal_mode=WAL")

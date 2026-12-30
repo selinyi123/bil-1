@@ -1,0 +1,79 @@
+"""启动门禁、快照发布顺序和升级事务。仅使用 isolated_home 下的独立文件。"""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from src.db.engine import db_path, reset_engine_for_tests
+from src.db.schema import SCHEMA_VERSION, init_db
+
+
+def _v4(*, fail_last_step=False):
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute("DROP TABLE job_counter")
+        db.execute("DROP TABLE cleanup_ownership")
+        db.execute("UPDATE schema_meta SET version=4")
+        db.execute("INSERT INTO participations(uid, dynamic_id, user_status, updated_at) VALUES ('204','741','joined',7)")
+        if fail_last_step:
+            db.execute("""CREATE TRIGGER reject_v6 BEFORE UPDATE ON schema_meta WHEN NEW.version=6
+                          BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+        db.commit()
+
+
+@pytest.mark.parametrize("change", [
+    f"UPDATE schema_meta SET version={SCHEMA_VERSION + 1}",
+    "DROP TABLE schema_meta",
+    "DELETE FROM schema_meta",
+    "INSERT INTO schema_meta VALUES(2,1)",
+    "UPDATE schema_meta SET version=5.5",
+    "UPDATE schema_meta SET version=0",
+])
+def test_refused_version_does_not_rewrite_journal_mode_or_create_backup(isolated_home, change):
+    reset_engine_for_tests()
+    path = db_path()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+        db.execute(change)
+        db.commit()
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError):
+        init_db()
+    reset_engine_for_tests()
+    assert path.read_bytes() == before
+    assert not (path.parent / "db-backups").exists()
+
+
+def test_missing_version_with_only_unlisted_business_table_fails_closed(isolated_home):
+    reset_engine_for_tests()
+    path = db_path()
+    path.unlink()
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE schema_meta(id INTEGER PRIMARY KEY,version INTEGER);
+            CREATE TABLE watch_meta(id INTEGER PRIMARY KEY,last_synced_at INTEGER);
+            INSERT INTO watch_meta VALUES(1,43);
+        """)
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError, match="元数据"):
+        init_db()
+    reset_engine_for_tests()
+    assert path.read_bytes() == before
+
+
+def test_late_failure_rolls_back_every_upgrade_including_ddl(isolated_home):
+    _v4(fail_last_step=True)
+    path = db_path()
+    before = path.read_bytes()
+    with pytest.raises(IntegrityError):
+        init_db()
+    reset_engine_for_tests()
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
+        assert not db.execute("SELECT name FROM sqlite_master WHERE name IN ('cleanup_ownership','job_counter')").fetchall()
+        assert db.execute("SELECT uid,dynamic_id FROM participations").fetchall() == [("204", "741")]
+    assert path.read_bytes() == before
