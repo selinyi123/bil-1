@@ -98,3 +98,46 @@ test("running jobs allow list refresh but block both backup actions", async ({ p
   await expect(page.locator("#backup-create")).toBeEnabled();
   await expect(page.locator("#backup-rehearse")).toBeEnabled();
 });
+
+test("small screens keep the snapshot type, account breakdown and controls legible", async ({ page, request }) => {
+  const stored = await request.post("/api/backups");
+  expect(stored.ok()).toBeTruthy();
+  const backup = {
+    ...(await stored.json()), kind: "upgrade", schema_version: 4,
+    created_at: new Date(2026, 11, 30, 22, 55, 4).getTime() / 1000,
+  };
+  await page.route("**/api/backups", route => route.fulfill({ json: [backup] }));
+  await page.route("**/api/backups/rehearse", route => route.fulfill({ json: {
+    backup, schema_version: 6, activities: 128, jobs: 0, last_job_id: 93,
+    accounts: [
+      { uid: "1234567890123456789", participations: 12000, receipts: 500, reposts: 65, legacy_reposts: 1, follows: 1 },
+      { uid: "__legacy__", participations: 1, receipts: 0, reposts: 0, legacy_reposts: 0, follows: 0 },
+    ],
+  } }));
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await gotoOverview(page);
+  await page.locator("#backup-rehearse").click();
+  await expect(page.locator("#backup-totals")).toContainText("任务 #93");
+  await expect(page.locator("#backup-details")).toContainText(backup.id.slice(-6));
+  await expect(page.locator("#backup-report tbody tr")).toHaveCount(2);
+  await expect(page.getByText("旧版未归属", { exact: true })).toBeVisible();
+  for (const width of [320, 390, 768, 1024]) {
+    await page.setViewportSize({ width, height: 800 });
+    const layout = await page.locator(".db-backups").evaluate(panel => {
+      const select = panel.querySelector("select")!;
+      const full = select.cloneNode(true) as HTMLSelectElement;
+      full.removeAttribute("id");
+      full.style.cssText = "position:absolute;visibility:hidden;width:max-content;max-width:none;flex:none";
+      select.after(full);
+      const requiredWidth = full.clientWidth;
+      full.remove();
+      return {
+        panel: panel.scrollWidth <= panel.clientWidth,
+        labels: [...panel.querySelectorAll("button")].every(btn => btn.scrollWidth <= btn.clientWidth),
+        selection: requiredWidth > 0 && select.clientWidth >= requiredWidth,
+      };
+    });
+    expect(layout, `width=${width}`).toEqual({ panel: true, labels: true, selection: true });
+  }
+});

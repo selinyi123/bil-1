@@ -68,3 +68,8 @@ body:not(.job-running) .backup-busy { display: none; }
   .backup-header .btn { padding-inline: 6px; }
   .backup-controls select { padding-inline: 8px; }
 }
+
+@media (max-width: 360px) {
+  .db-backups { padding-inline: 12px; }
+  .backup-controls select { font-size: 13px; }
+}
