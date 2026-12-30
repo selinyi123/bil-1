@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Callable
+from contextlib import nullcontext
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -10,6 +11,7 @@ from sqlmodel import Session, SQLModel, select
 
 from src.db.engine import get_engine
 from src.db.models import CleanupOwnershipRow, JobCounterRow, ParticipationActionRow, SchemaMeta
+from src.writer_lock import writer_lock
 
 # 确保全部表注册到 metadata
 from src.db import models as _models  # noqa: F401
@@ -200,10 +202,20 @@ def init_db() -> None:
     """先核验版本。新库建表和旧库的全部升级步骤各在单个 SQLite 事务中完成。"""
     with get_engine().connect() as conn:
         version = _read_version(conn)
-        if version != SCHEMA_VERSION:
-            # sqlite3 的默认事务模式不会在 DDL 前自动 BEGIN。
-            conn.exec_driver_sql("BEGIN IMMEDIATE")
-            version = _read_version(conn)
-        _apply_schema(conn, version)
-        conn.commit()
+        upgrade = version is not None and version < SCHEMA_VERSION
+        with writer_lock(owner="db:upgrade") if upgrade else nullcontext():
+            if version != SCHEMA_VERSION:
+                # sqlite3 的默认事务模式不会在 DDL 前自动 BEGIN。
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+                if version != _read_version(conn):
+                    raise RuntimeError("数据库版本刚刚发生变化，请核对是否有其他实例正在升级。")
+            if upgrade:
+                from src.db.backups import BackupError, create_backup
+
+                try:
+                    create_backup(kind="upgrade", expected_version=version)
+                except BackupError as exc:
+                    raise RuntimeError(f"升级前快照未保存，原库尚未升级。{exc}") from None
+            _apply_schema(conn, version)
+            conn.commit()
         conn.exec_driver_sql("PRAGMA journal_mode=WAL")

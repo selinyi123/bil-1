@@ -55,7 +55,7 @@ def _sqlite_consistent_copy(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if dst.exists():
         dst.unlink()
-    src_con = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
+    src_con = sqlite3.connect(src.absolute().as_uri() + "?mode=ro", uri=True)
     try:
         dst_con = sqlite3.connect(dst.as_posix())
         try:
@@ -75,6 +75,8 @@ def _iter_files(base: Path) -> list[Path]:
         if not path.is_file():
             continue
         rel = path.relative_to(base)
+        if base.name == "data" and rel.parts[0].casefold() == "db-backups":
+            continue
         if _should_skip(rel):
             continue
         out.append(path)
@@ -85,7 +87,7 @@ def _db_summary(db_path: Path) -> dict:
     if not db_path.is_file():
         return {"exists": False}
     try:
-        con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        con = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)
         cur = con.cursor()
         tables = [
             r[0]

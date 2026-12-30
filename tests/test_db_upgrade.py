@@ -129,3 +129,95 @@ def test_v1_jobs_without_newer_columns_survive_all_migrations(isolated_home):
         assert db.execute("SELECT last_id FROM job_counter").fetchall() == [(55,)]
         assert db.execute("SELECT version FROM schema_meta").fetchall() == [(SCHEMA_VERSION,)]
         assert db.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
+def test_old_version_is_backed_up_before_ddl_and_only_once(isolated_home):
+    from src.db.backups import list_backups, verified_copy
+
+    assert list_backups() == []
+    _v4()
+    init_db()
+    init_db()
+    info, = list_backups()
+    assert info.kind == "upgrade" and info.schema_version == 4
+    with verified_copy(info.id) as (saved, path), closing(sqlite3.connect(path)) as db:
+        assert path.resolve() != db_path().resolve()
+        assert saved == info
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
+        assert not db.execute("SELECT name FROM sqlite_master WHERE name IN ('cleanup_ownership','job_counter')").fetchall()
+        assert db.execute("SELECT uid,dynamic_id FROM participations").fetchall() == [("204", "741")]
+    with closing(sqlite3.connect(db_path())) as current:
+        assert current.execute("SELECT version FROM schema_meta").fetchone() == (SCHEMA_VERSION,)
+    assert list_backups() == [info]
+
+
+def test_storage_unavailable_blocks_upgrade_without_replacing_any_file(isolated_home):
+    _v4()
+    previous = db_path().read_bytes()
+    blocked = db_path().parent / "db-backups"
+    blocked.write_bytes(b"existing")
+    with pytest.raises(RuntimeError, match="快照"):
+        init_db()
+    reset_engine_for_tests()
+    assert db_path().read_bytes() == previous
+    assert blocked.read_bytes() == b"existing"
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (4,)
+
+
+def test_upgrade_does_not_interrupt_another_writer(isolated_home):
+    from src.writer_lock import WriterLockBusy, writer_lock
+
+    _v4()
+    previous = db_path().read_bytes()
+    with writer_lock(owner="other"):
+        with pytest.raises(WriterLockBusy):
+            init_db()
+    reset_engine_for_tests()
+    assert db_path().read_bytes() == previous
+    assert not (db_path().parent / "db-backups").exists()
+    init_db()
+    with closing(sqlite3.connect(db_path())) as db:
+        assert db.execute("SELECT version FROM schema_meta").fetchone() == (SCHEMA_VERSION,)
+
+
+def test_upgrade_failure_keeps_an_independent_original_backup(isolated_home):
+    from src.db.backups import list_backups, verified_copy
+
+    _v4(fail_last_step=True)
+    with pytest.raises(IntegrityError):
+        init_db()
+    reset_engine_for_tests()
+    info, = list_backups()
+    with closing(sqlite3.connect(db_path())) as db:
+        db.execute("UPDATE participations SET user_status='changed'")
+        db.commit()
+    with verified_copy(info.id) as (_, path), closing(sqlite3.connect(path)) as old:
+        assert old.execute("SELECT version FROM schema_meta").fetchone() == (4,)
+        assert old.execute("SELECT user_status FROM participations").fetchall() == [("joined",)]
+
+
+def test_restarting_failed_upgrade_reuses_only_an_intact_identical_backup(isolated_home):
+    from src.db.backups import list_backups
+
+    _v4(fail_last_step=True)
+    for _ in range(2):
+        with pytest.raises(IntegrityError):
+            init_db()
+        reset_engine_for_tests()
+    first, = list_backups()
+    snapshot = db_path().parent / "db-backups" / (first.id + ".db")
+    with closing(sqlite3.connect(snapshot)) as db:
+        db.execute("UPDATE participations SET user_status='tampered'")
+        db.commit()
+    with pytest.raises(IntegrityError):
+        init_db()
+    reset_engine_for_tests()
+    second, kept = list_backups()
+    assert first == kept and first.id != second.id
+    with closing(sqlite3.connect(db_path())) as db:
+        db.execute("UPDATE participations SET updated_at=10")
+        db.commit()
+    with pytest.raises(IntegrityError):
+        init_db()
+    assert len(list_backups()) == 3
