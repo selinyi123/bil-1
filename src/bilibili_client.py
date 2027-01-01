@@ -26,6 +26,53 @@ DEFAULT_HEADERS = {
 
 _RATE_LIMIT_CODES = frozenset({-352, -509})
 
+# 登录凭据出站白名单（CredentialGrant 式，见 ACCEPTANCE I24）。
+# BilibiliClient 的默认头里带着登录 Cookie，所以调用方传进来的 URL 必须是
+# https 且主机精确落在这张表里；新增 B 站接口主机时显式加到这里并补测试，
+# 不用 "*.bilibili.com" 通配，避免凭据随一个没人审过的子域名外发。
+COOKIE_EGRESS_HOSTS: frozenset[str] = frozenset(
+    {
+        "api.bilibili.com",
+        "api.vc.bilibili.com",
+        "message.bilibili.com",
+        "passport.bilibili.com",
+        "space.bilibili.com",
+        "t.bilibili.com",
+        "www.bilibili.com",
+    }
+)
+# 重定向跳转由 httpx 发起，它会在每跳丢掉 Cookie 头、按域名从 jar 重建；
+# 这里再兜一层：任何一跳（含首跳）离开 B 站域名或降级为 http 都直接拒绝。
+_COOKIE_EGRESS_DOMAIN = "bilibili.com"
+
+
+class CookieEgressDenied(Exception):
+    """请求目标不在登录凭据出站白名单内，请求在发出前被拒绝。
+
+    刻意不继承 RuntimeError / httpx.HTTPError：get_json 等方法会把这两类
+    当作瞬态错误重试，而目标主机不对不是瞬态问题，重试只会再被拒一次。
+    """
+
+
+def _assert_cookie_egress_allowed(url: str | httpx.URL) -> None:
+    """调用方入口检查：https + 精确主机白名单。无状态，逐请求判定。"""
+    parsed = httpx.URL(str(url))
+    if parsed.scheme != "https" or parsed.host not in COOKIE_EGRESS_HOSTS:
+        raise CookieEgressDenied(
+            f"拒绝向非白名单目标发送 B 站请求: {parsed.scheme}://{parsed.host}"
+        )
+
+
+def _check_request_egress(request: httpx.Request) -> None:
+    """httpx 请求钩子：每一跳（含重定向）都必须是 https 的 B 站域名。"""
+    host = request.url.host
+    if request.url.scheme != "https" or not (
+        host == _COOKIE_EGRESS_DOMAIN or host.endswith("." + _COOKIE_EGRESS_DOMAIN)
+    ):
+        raise CookieEgressDenied(
+            f"拒绝跟随到 B 站域名之外的请求: {request.url.scheme}://{host}"
+        )
+
 
 class WriteOutcomeUnknown(RuntimeError):
     """请求可能已生效，不能把响应丢失当成可安全重发。"""
@@ -138,6 +185,7 @@ class BilibiliClient:
             follow_redirects=True,
             proxy=proxy,
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            event_hooks={"request": [_check_request_egress]},
         )
         self._img_key: str | None = None
         self._sub_key: str | None = None
@@ -184,6 +232,7 @@ class BilibiliClient:
         params: dict | None = None,
         headers: dict | None = None,
     ) -> httpx.Response:
+        _assert_cookie_egress_allowed(url)
         acquire_bilibili_request_slot()
         with self._http_lock:
             return self._client.get(url, params=params or {}, headers=headers)
@@ -197,6 +246,7 @@ class BilibiliClient:
         params: dict | None = None,
         headers: dict | None = None,
     ) -> httpx.Response:
+        _assert_cookie_egress_allowed(url)
         acquire_bilibili_request_slot()
         with self._http_lock:
             return self._client.post(
