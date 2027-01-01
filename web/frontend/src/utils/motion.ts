@@ -47,6 +47,14 @@ export function setButtonLoading(button: HTMLButtonElement | null, loading: bool
   }
 }
 
+/** 只在任务结束时恢复本来可用的按钮，保留配置缺失或读取失败等限制。 */
+export function setMutationEnabled(button: HTMLButtonElement, enabled: boolean) {
+  const running = document.body.classList.contains("job-running");
+  button.disabled = !enabled || running;
+  if (enabled && running) button.dataset.jobLocked = "true";
+  else delete button.dataset.jobLocked;
+}
+
 export function clearActionButtonLoading() {
   document.querySelectorAll<HTMLButtonElement>("[data-action].is-loading, .triple-participate-btn.is-loading").forEach((btn) => {
     setButtonLoading(btn, false);
@@ -164,15 +172,11 @@ export function playOverviewEnter() {
 }
 
 export function flashActivityRows(dynamicIds: Array<string | number>) {
-  dynamicIds.forEach((dynamicId) => {
-    if (!dynamicId) return;
-    document.querySelectorAll(`[data-dynamic-id="${dynamicId}"]`).forEach((el) => {
-      el.classList.add("row-flash");
-      el.querySelector(".badge")?.classList.add("is-badge-pop");
-      window.setTimeout(() => {
-        el.classList.remove("row-flash");
-        el.querySelector(".badge")?.classList.remove("is-badge-pop");
-      }, 1800);
-    });
+  if (!dynamicIds.length || prefersReducedMotion()) return;
+  const targets = new Set(dynamicIds.filter(Boolean).map(String));
+  document.querySelectorAll<HTMLElement>("[data-dynamic-id]").forEach((el) => {
+    if (!targets.has(el.dataset.dynamicId || "")) return;
+    replay(el, "row-flash", 1800);
+    replay(el.querySelector(".badge"), "is-badge-pop", 1800);
   });
 }

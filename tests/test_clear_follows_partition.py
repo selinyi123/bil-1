@@ -48,6 +48,7 @@ class _ShrinkingPartitionClient:
     """
 
     PAGE = 50
+    login_uid = 42
 
     def __init__(self, members: list[int]) -> None:
         self.members = list(members)
@@ -60,10 +61,10 @@ class _ShrinkingPartitionClient:
     def get_relation_tags(self) -> list[dict]:
         return [{"name": DEFAULT_PARTITION_NAME, "tagid": 42}]
 
-    def get_partition_uids(self, tagid: int, pn: int = 1) -> list[int]:
+    def get_partition_members(self, tagid: int, pn: int = 1) -> list[dict]:
         self.page_requests.append(pn)
         start = (pn - 1) * self.PAGE
-        return self.members[start : start + self.PAGE]
+        return [{"mid": uid} for uid in self.members[start : start + self.PAGE]]
 
     def cancel_attention(self, uid: int) -> bool:
         if uid in self.members:
@@ -72,15 +73,36 @@ class _ShrinkingPartitionClient:
         return False
 
 
-def test_partition_members_are_read_fully_before_unfollowing() -> None:
+def test_cleanup_uses_only_its_own_saved_partition_and_refuses_stale_confirmation(isolated_home):
+    from src.clear_follows import clear_follows
+    from src.config_files import config_json_path, save_config_json
+
+    name = "participate_enhance.json"
+    for uid, label in ((None, "shared"), (42, "my-group")):
+        save_config_json(name, {"partition": {"name": label, "enabled": True}}, uid)
+    client = _ShrinkingPartitionClient([1, 2])
+    assert clear_follows(client)["partition_name"] == "my-group"
+    blocked = clear_follows(client, dry_run=False, expected_partition="shared")
+    assert blocked["blocked_reason"] == "partition_changed"
+    config_json_path(name, 42).write_bytes(b"{")
+    with pytest.raises(ValueError, match="无法读取"):
+        clear_follows(client, dry_run=False)
+    assert not client.page_requests
+
+
+def test_partition_members_are_read_fully_before_unfollowing(seed_cleanup_ownership) -> None:
     """>50 人分区必须全部取关，不能因分页集合收缩而跳过整批成员。"""
     from src.clear_follows import clear_follows
 
     members = list(range(1000, 1120))  # 120 人，跨 3 页
+    seed_cleanup_ownership(members=members, tagid=42)
     client = _ShrinkingPartitionClient(members)
 
+    plans = []
+    clear_follows(client, delete_dynamic=False, on_plan=plans.append)
     result = clear_follows(
-        client,  # type: ignore[arg-type]
+        client,
+        plan=plans[0],
         delete_dynamic=False,
         partition_name=DEFAULT_PARTITION_NAME,
         dry_run=False,
@@ -89,15 +111,19 @@ def test_partition_members_are_read_fully_before_unfollowing() -> None:
     assert result["unfollowed"] == 120, f"漏取关 {120 - result['unfollowed']} 人"
     assert client.members == [], "分区仍有残留成员"
     # 全部读完再删：分页请求发生在任何取关之前，页码连续
-    assert client.page_requests == [1, 2, 3]
+    assert client.page_requests == [1, 2, 3, 1, 2, 3]
 
 
-def test_partition_whitelist_survives_full_read() -> None:
+def test_partition_whitelist_survives_full_read(seed_cleanup_ownership) -> None:
     from src.clear_follows import clear_follows
 
     client = _ShrinkingPartitionClient(list(range(1000, 1060)))  # 60 人，跨 2 页
+    seed_cleanup_ownership(members=client.members, tagid=42)
+    plans = []
+    clear_follows(client, delete_dynamic=False, white_list="1000,1059", on_plan=plans.append)
     result = clear_follows(
-        client,  # type: ignore[arg-type]
+        client,
+        plan=plans[0],
         delete_dynamic=False,
         white_list="1000,1059",
         partition_name=DEFAULT_PARTITION_NAME,
@@ -107,7 +133,7 @@ def test_partition_whitelist_survives_full_read() -> None:
     assert sorted(client.members) == [1000, 1059]
 
 
-def test_partition_dry_run_matches_real_run_count() -> None:
+def test_partition_dry_run_matches_real_run_count(seed_cleanup_ownership) -> None:
     """预演与真实执行必须给出同一个数字。
 
     旧实现里 dry_run 不删除、集合不收缩，因此预演能扫全量而真实执行会跳页——
@@ -116,15 +142,19 @@ def test_partition_dry_run_matches_real_run_count() -> None:
     from src.clear_follows import clear_follows
 
     members = list(range(2000, 2135))  # 135 人，跨 3 页
+    seed_cleanup_ownership(members=members, tagid=42)
 
+    plans = []
     preview = clear_follows(
-        _ShrinkingPartitionClient(members),  # type: ignore[arg-type]
+        _ShrinkingPartitionClient(members),
+        on_plan=plans.append,
         delete_dynamic=False,
         partition_name=DEFAULT_PARTITION_NAME,
         dry_run=True,
     )
     real = clear_follows(
-        _ShrinkingPartitionClient(members),  # type: ignore[arg-type]
+        _ShrinkingPartitionClient(members),
+        plan=plans[0],
         delete_dynamic=False,
         partition_name=DEFAULT_PARTITION_NAME,
         dry_run=False,

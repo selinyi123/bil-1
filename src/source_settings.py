@@ -12,9 +12,10 @@ config/api_sources.txt 仍保留旧版高级兼容语义。
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from src.app_paths import config_dir, user_home
 from src.secure_files import write_text_secret
@@ -36,12 +37,13 @@ def _path(name: str) -> Path:
 
 def _read_lines(name: str) -> list[str]:
     path = _path(name)
-    if not path.exists():
-        return []
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
         return []
+    except (OSError, UnicodeError):
+        # 只有文件不存在才表示空清单。读失败后继续增删会覆盖原来的来源。
+        raise OSError(f"无法读取 {name}，请检查文件权限及 UTF-8 编码") from None
     result: list[str] = []
     seen: set[str] = set()
     for raw in lines:
@@ -126,15 +128,27 @@ def external_source_id(source: str) -> str:
     return hashlib.sha256(str(source).encode("utf-8")).hexdigest()
 
 
-def _file_source_path(source: str) -> Path:
+def file_source_path(source: str) -> Path:
     parsed = urlsplit(source)
     netloc = parsed.netloc
-    raw_path = parsed.path
-    if len(netloc) == 2 and netloc[1] == ":":
+    raw_path = unquote(parsed.path)
+    if not raw_path or raw_path.replace("\\", "/").startswith("//") or "\0" in raw_path:
+        raise ValueError("file:// 必须指向本地文件")
+    if len(netloc) == 2 and netloc[0].isalpha() and netloc[1] == ":":
         raw_path = netloc + raw_path
+    elif netloc:
+        raise ValueError("file:// 不支持远程主机")
     elif len(raw_path) >= 3 and raw_path[0] == "/" and raw_path[2] == ":":
         raw_path = raw_path[1:]
-    return Path(raw_path).expanduser()
+    return Path(raw_path)
+
+
+def require_public_ip(address: str) -> None:
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if not ip.is_global or ip.is_multicast or ip.is_reserved or "%" in address:
+        raise ValueError("HTTP(S) 外部源仅允许公网地址")
 
 
 def validate_external_source(source: str, *, web_safe_file: bool = True) -> str:
@@ -143,36 +157,41 @@ def validate_external_source(source: str, *, web_safe_file: bool = True) -> str:
         raise ValueError("外部源不能为空")
     if len(value) > _MAX_SOURCE_LENGTH:
         raise ValueError(f"外部源 URL 过长（最多 {_MAX_SOURCE_LENGTH} 字符）")
-    if any(ch in value for ch in ("\r", "\n", "\x00")):
+    if any(ord(ch) < 32 for ch in value):
         raise ValueError("外部源 URL 包含非法控制字符")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        raise ValueError("外部源 URL 格式无效") from None
     scheme = parsed.scheme.lower()
     if scheme in {"http", "https"}:
-        if not parsed.hostname:
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not host:
             raise ValueError("HTTP(S) 外部源缺少主机名")
+        if host == "localhost" or host.endswith(".localhost") or "%" in host:
+            raise ValueError("HTTP(S) 外部源仅允许公网地址")
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass  # 域名在连接前校验全部解析结果。
+        else:
+            require_public_ip(host)
         try:
             port = parsed.port
-        except ValueError as exc:
-            raise ValueError("HTTP(S) 外部源端口无效") from exc
+        except ValueError:
+            raise ValueError("HTTP(S) 外部源端口无效") from None
         if port is not None and not (1 <= port <= 65535):
             raise ValueError("HTTP(S) 外部源端口无效")
         return value
     if scheme == "file":
-        path = _file_source_path(value)
-        if not str(path):
-            raise ValueError("file:// 外部源缺少路径")
+        path = file_source_path(value)
         if web_safe_file:
             try:
-                # 先解码 percent-encoding 再做边界校验：防止 %2e%2e 等编码
-                # 路径绕过沙箱（消费方虽按字面路径读取，纵深防御不依赖该事实）
-                from urllib.parse import unquote
-
-                decoded = Path(unquote(str(path)))
-                resolved = decoded.resolve(strict=False)
+                resolved = path.resolve(strict=False)
                 home = user_home().resolve(strict=False)
                 resolved.relative_to(home)
-            except (OSError, ValueError):
-                raise ValueError("Web 仅允许添加 BINGGO_HOME 目录内的 file:// 数据源")
+            except (OSError, RuntimeError, ValueError):
+                raise ValueError("Web 仅允许添加 BINGGO_HOME 目录内的 file:// 数据源") from None
         return value
     raise ValueError("DS-10 仅支持 http://、https:// 或 file:// 数据源")
 
@@ -189,29 +208,29 @@ def _mask_http_source(source: str) -> str:
 
 
 def mask_external_source(source: str) -> str:
-    parsed = urlsplit(source)
-    if parsed.scheme.lower() in {"http", "https"}:
-        try:
+    try:
+        parsed = urlsplit(source)
+        if parsed.scheme in {"http", "https"}:
             return _mask_http_source(source)
-        except ValueError:
-            return f"{parsed.scheme}://{parsed.hostname or '***'}/…"
-    if parsed.scheme.lower() == "file":
-        return "file://BINGGO_HOME/…"
+        if parsed.scheme == "file":
+            return "file://BINGGO_HOME/…"
+    except ValueError:
+        pass
     return "***"
 
 
 def get_ds10_sources() -> list[str]:
-    return _read_lines(_DS10_FILE)
+    return [s for s in _read_lines(_DS10_FILE) if not s.startswith("#")]
 
 
 def list_ds10_entries() -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
     for source in get_ds10_sources():
-        parsed = urlsplit(source)
+        kind = source.partition(":")[0].lower()
         entries.append(
             {
                 "id": external_source_id(source),
-                "kind": parsed.scheme.lower() or "unknown",
+                "kind": kind if kind in {"http", "https", "file"} else "unknown",
                 "display": mask_external_source(source),
             }
         )
@@ -221,12 +240,12 @@ def list_ds10_entries() -> list[dict[str, str]]:
 def add_ds10_source(source: str) -> dict[str, str]:
     value = validate_external_source(source, web_safe_file=True)
     with _lock:
-        sources = get_ds10_sources()
-        if value not in sources:
-            if len(sources) >= _MAX_DS10_SOURCES:
+        lines = _read_lines(_DS10_FILE)
+        if value not in lines:
+            if sum(not s.startswith("#") for s in lines) >= _MAX_DS10_SOURCES:
                 raise ValueError(f"DS-10 最多允许 {_MAX_DS10_SOURCES} 个外部源")
-            sources.append(value)
-            _write_lines(_DS10_FILE, sources)
+            lines.append(value)
+            _write_lines(_DS10_FILE, lines)
     return {
         "id": external_source_id(value),
         "kind": urlsplit(value).scheme.lower(),
@@ -239,24 +258,24 @@ def remove_ds10_source(source_id: str) -> bool:
     if len(target) != 64 or any(ch not in "0123456789abcdef" for ch in target):
         return False
     with _lock:
-        sources = get_ds10_sources()
-        kept = [source for source in sources if external_source_id(source) != target]
-        if len(kept) == len(sources):
+        lines = _read_lines(_DS10_FILE)
+        kept = [line for line in lines if line.startswith("#") or external_source_id(line) != target]
+        if len(kept) == len(lines):
             return False
         _write_lines(_DS10_FILE, kept)
         return True
 
 
+def get_ds10_payload() -> dict:
+    entries = list_ds10_entries()
+    return {"entries": entries, "count": len(entries), "file_scope": "BINGGO_HOME"}
+
+
 def get_source_settings_payload() -> dict:
     ds8 = get_ds8_dynamic_ids()
     ds9 = get_ds9_tags()
-    ds10 = list_ds10_entries()
     return {
         "ds8": {"dynamic_ids": ds8, "count": len(ds8)},
         "ds9": {"tags": ds9, "count": len(ds9)},
-        "ds10": {
-            "entries": ds10,
-            "count": len(ds10),
-            "file_scope": "BINGGO_HOME",
-        },
+        "ds10": get_ds10_payload(),
     }

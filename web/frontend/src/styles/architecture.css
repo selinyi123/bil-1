@@ -1,6 +1,7 @@
 .settings-architecture-stack,
 .managed-source-settings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 
@@ -48,6 +49,11 @@
   flex-wrap: wrap;
 }
 
+.managed-source-settings > [data-reload-sources],
+.managed-source-settings > [data-source-settings-feedback] {
+  margin: 0 20px 12px;
+}
+
 .managed-source-grid {
   padding: 0 20px 20px;
   display: grid;
@@ -57,6 +63,7 @@
 
 .managed-source-card {
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   border: 1px solid var(--border-color, rgba(127, 127, 127, 0.18));
   border-radius: 16px;
   padding: 16px;
@@ -97,6 +104,11 @@
   background: rgba(127, 127, 127, 0.08);
 }
 
+.source-count.is-dirty {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+
 .managed-source-textarea {
   min-height: 150px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -118,6 +130,7 @@
 }
 
 .managed-source-entry code {
+  text-transform: none;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -126,6 +139,8 @@
 
 .managed-source-add-row .input {
   flex: 1 1 420px;
+  min-width: 0;
+  width: 100%;
 }
 
 .participation-result-steps.is-preview .participation-result-step.preview {
@@ -146,12 +161,19 @@
 }
 
 @media (max-width: 640px) {
+  .managed-source-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0;
+  }
+  .managed-source-head { flex-wrap: wrap; gap: 6px; }
+  .managed-source-card { padding: 12px; }
+  .managed-source-card :is(.input, textarea) { min-width: 0; width: 100%; }
   .settings-state-grid {
     grid-template-columns: 1fr;
   }
 
   .managed-source-entry {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   .managed-source-entry .source-kind {

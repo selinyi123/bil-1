@@ -22,11 +22,7 @@ def _parse_env_file_raw(path: Path) -> dict[str, str]:
     if not path.exists():
         return {}
     values: dict[str, str] = {}
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        logger.warning("读取 llm.env 失败：%s", exc)
-        return {}
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
     for line in lines:
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -37,7 +33,11 @@ def _parse_env_file_raw(path: Path) -> dict[str, str]:
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
-    raw = _parse_env_file_raw(path)
+    try:
+        raw = _parse_env_file_raw(path)
+    except (OSError, UnicodeError):
+        logger.warning("无法读取 llm.env，请检查文件权限及 UTF-8 编码")
+        return {}
     if not raw:
         return {}
     try:

@@ -58,3 +58,19 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     yield tmp_path
     reset_engine_for_tests()
     assert db_path().resolve().is_relative_to(tmp_path.resolve()), db_path()
+
+
+@pytest.fixture
+def seed_cleanup_ownership(isolated_home: Path):
+    from src.db.models import CleanupOwnershipRow
+    from src.db.session import session_scope
+
+    def seed(*sources, members=(), tagid=7):
+        with session_scope() as db:
+            for source in sources:
+                db.add(CleanupOwnershipRow(uid="42", kind="legacy_repost", target_id=source, dynamic_id=source))
+            for member in members:
+                db.add(CleanupOwnershipRow(uid="42", kind="follow", target_id=str(member),
+                                           tagid=tagid, dynamic_id="source"))
+
+    return seed

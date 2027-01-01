@@ -1,10 +1,19 @@
-/* eslint-disable */
-/** Migrated from web/static/app.js — logic preserved. */
-
 import type { JobStatus } from "../types";
 import { state } from "../state";
-import { ensureAutoCountdown, ensureAutoPolling, mergeAutoLogs, renderAutoDock } from "../auto/index";
-import { appendJobLogChunk, applyRunningJobView, finishJobOnce, mergeJobProgress, startPolling, stopJobPolling, updateJobUI } from "../jobs/index";
+import { fetchJSON } from "../api/client";
+import { loadActivities, loadSummary } from "../activities/index";
+import { loadRecentJobs } from "../jobs/history";
+import { ensureAutoPolling, renderAutoLogs, renderAutoDock } from "../auto/index";
+import { appendJobLogChunk, applyRunningJobView, finishJobOnce, handleJobCompletion, hideQrcodeModal, mergeJobProgress, startPolling, stopJobPolling, updateJobUI } from "../jobs/index";
+import { clearActionButtonLoading } from "../utils/motion";
+import { showToast } from "../shell/toast";
+
+function connectionStatus(text: string, online = false) {
+  const status = document.getElementById("connection-status");
+  if (!status) return;
+  status.textContent = text;
+  status.classList.toggle("is-online", online);
+}
 
 export const SSE_WATCHDOG_MS = 45000;
 
@@ -24,10 +33,9 @@ export function stopSseWatchdog() {
 export function startSseWatchdog() {
   stopSseWatchdog();
   state.sseWatchdog = window.setInterval(() => {
-    if (!state.sseHealthy) return;
     if (Date.now() - state.sseLastActive > SSE_WATCHDOG_MS) {
       console.warn("SSE heartbeat timeout, fallback to polling");
-      fallbackToPolling("heartbeat-timeout");
+      fallbackToPolling();
     }
   }, 5000);
 }
@@ -45,47 +53,48 @@ export function closeEventSource() {
   state.sseHealthy = false;
 }
 
-export function fallbackToPolling(reason: string) {
+function fallbackToPolling() {
   closeEventSource();
-  // 浏览器不支持 EventSource 时不要循环重连
-  if (reason !== "no-eventsource") {
-    if (state.sseReconnectTimer) {
-      window.clearTimeout(state.sseReconnectTimer);
-    }
-    state.sseReconnectTimer = window.setTimeout(() => {
+  const unsupported = typeof EventSource === "undefined";
+  if (!unsupported) connectionStatus("正在重连");
+  if (!state.sseReconnectTimer) {
+    state.sseReconnectTimer = window.setTimeout(async () => {
+      if (unsupported && state.currentJob?.state !== "running") {
+        const previous = state.currentJob;
+        try {
+          const job = await loadSummary();
+          if (job && previous === state.currentJob) handleSseMessage("job.snapshot", job);
+          if (job?.id !== previous?.id) void Promise.allSettled([loadActivities(), loadRecentJobs()]);
+          connectionStatus("定时刷新");
+        } catch {
+          connectionStatus("刷新失败");
+        }
+      }
       state.sseReconnectTimer = null;
-      startRealtime();
-    }, SSE_RECONNECT_MS);
+      startRealtime(true);
+    }, unsupported ? 15000 : SSE_RECONNECT_MS);
   }
-  const job = state.currentJob;
-  if (job?.state === "running") startPolling();
-  if (state.autoDockOpen || state.autoScheduler?.state === "running") {
-    ensureAutoPolling();
-  }
+  startPolling();
+  if (state.autoDockOpen || state.autoScheduler?.state === "running") ensureAutoPolling();
 }
 
 export function handleSseMessage(eventName: string, payload: Record<string, any>) {
   markSseActive();
-  if (eventName === "heartbeat") return;
-
+  const current = state.currentJob;
   if (eventName === "job.snapshot" || eventName === "job.created") {
-    const job: JobStatus = {
-      ...(state.currentJob || {}),
-      ...payload,
-      state: payload.state || (eventName === "job.created" ? "running" : payload.state),
-    };
-    if (eventName === "job.created") {
-      // 新任务不得沿用上一任务的 log/result/进度
-      job.log = "";
-      job.result = payload.result && typeof payload.result === "object" ? payload.result : {};
-      job.progress_step = payload.progress_step ?? 0;
-      job.progress_total = payload.progress_total ?? 0;
-      job.finished_at = null;
-      job.message = payload.message || "任务已启动";
-      state.lastFinishedJobKey = "";
+    const job: JobStatus = { ...payload, state: payload.state || "running" };
+    const same = !!current?.id && job.id === current.id;
+    if (eventName === "job.created" && (same || Number(job.id) < Number(current?.id))) return;
+    if (same && current.state !== "running") return;
+    if (!same && current?.state === "running") {
+      clearActionButtonLoading();
+      if (current.action === "login") hideQrcodeModal();
+      if (job.state !== "running") void loadRecentJobs();
     }
     if (job.state === "running") {
       applyRunningJobView(job);
+    } else if (same) {
+      void finishJobOnce(job);
     } else {
       state.currentJob = job;
       updateJobUI(job);
@@ -93,32 +102,20 @@ export function handleSseMessage(eventName: string, payload: Record<string, any>
     return;
   }
 
-  if (eventName === "job.progress") {
-    applyRunningJobView(mergeJobProgress(payload));
-    return;
-  }
-
-  if (eventName === "job.log") {
-    if (payload?.chunk) appendJobLogChunk(String(payload.chunk));
-    return;
-  }
-
-  if (eventName === "job.terminal") {
-    const job: JobStatus = {
-      ...(state.currentJob || {}),
-      ...payload,
-      state: payload.state,
-      id: payload.id ?? state.currentJob?.id,
-    };
-    void finishJobOnce(job);
+  if (eventName.startsWith("job.")) {
+    if (eventName === "job.terminal" && Number(payload.id) > Number(current?.id || 0)) {
+      void finishJobOnce(payload);
+      return;
+    }
+    if (current?.state !== "running" || payload.id !== current.id) return;
+    if (eventName === "job.progress") applyRunningJobView(mergeJobProgress(payload));
+    if (eventName === "job.log" && payload.chunk) appendJobLogChunk(String(payload.chunk));
+    if (eventName === "job.terminal") void finishJobOnce({ ...current, ...payload });
     return;
   }
 
   if (eventName === "auto.snapshot") {
-    if (Array.isArray(payload.logs)) {
-      state.autoLogs = mergeAutoLogs(state.autoLogs, payload.logs);
-    }
-    renderAutoDock({ ...payload, logs: state.autoLogs });
+    renderAutoDock(payload);
     return;
   }
 
@@ -128,88 +125,52 @@ export function handleSseMessage(eventName: string, payload: Record<string, any>
       level: payload.level || "info",
       message: payload.message || "",
     };
-    state.autoLogs = mergeAutoLogs(state.autoLogs, [row]);
-    if (state.autoScheduler) {
-      renderAutoDock({ ...state.autoScheduler, logs: state.autoLogs });
-    }
+    renderAutoLogs([row]);
   }
 }
 
-export function startRealtime() {
+export function startRealtime(reconnect = false) {
+  if (state.eventSource || state.sseReconnectTimer) return;
   if (typeof EventSource === "undefined") {
-    fallbackToPolling("no-eventsource");
-    return;
+    if (!reconnect) connectionStatus("定时刷新");
+    return fallbackToPolling();
   }
-  if (state.eventSource && state.sseHealthy) return;
-  // 已有连接正在建立时不要重复创建
-  if (state.eventSource && state.eventSource.readyState === EventSource.CONNECTING) return;
-
-  closeEventSource();
   try {
     const es = new EventSource("/api/events");
     state.eventSource = es;
     const bind = (name: string) => {
       es.addEventListener(name, (ev: Event) => {
+        if (state.eventSource !== es) return;
         try {
           const payload = JSON.parse((ev as MessageEvent).data || "{}");
-          state.sseHealthy = true;
-          handleSseMessage(name, payload);
-          // SSE 恢复后停掉 Job REST 轮询；Auto 倒计时保留
-          if (state.polling) stopJobPolling();
-          if (state.autoPollTimer) {
-            window.clearInterval(state.autoPollTimer);
-            state.autoPollTimer = null;
+          if (name === "job.snapshot") {
+            const current = state.currentJob;
+            state.sseHealthy = true;
+            connectionStatus("实时更新", true);
+            stopJobPolling();
+            // 重连时当前槽可能已换任务。按原编号读取漏掉的终态，避免把新任务当成旧任务的回执。
+            if (current?.state === "running" && current.id && current.id !== payload.id) {
+              void fetchJSON<JobStatus>(`/api/jobs/${current.id}`).then(job => {
+                if (job.state !== "running") return handleJobCompletion(job);
+              }).catch(() => showToast("上一个任务的结果暂时无法确认，请核对最近任务", "warning"));
+            } else if (reconnect && current?.state !== "running") {
+              void Promise.allSettled([loadSummary(), loadActivities(), loadRecentJobs()]);
+            }
           }
+          handleSseMessage(name, payload);
         } catch (error) {
           console.error("SSE parse failed", name, error);
+          fallbackToPolling();
         }
       });
     };
-    [
-      "heartbeat",
-      "job.snapshot",
-      "job.created",
-      "job.progress",
-      "job.log",
-      "job.terminal",
-      "auto.snapshot",
-      "auto.log",
-    ].forEach(bind);
-    es.onopen = () => {
-      state.sseHealthy = true;
-      markSseActive();
-      startSseWatchdog();
-      stopJobPolling();
-      // 保留倒计时，仅停 REST 轮询
-      if (state.autoPollTimer) {
-        window.clearInterval(state.autoPollTimer);
-        state.autoPollTimer = null;
-      }
-      ensureAutoCountdown();
-    };
+    ["heartbeat", "job.snapshot", "job.created", "job.progress", "job.log", "job.terminal", "auto.snapshot", "auto.log"].forEach(bind);
     es.onerror = () => {
-      if (state.sseHealthy) {
-        fallbackToPolling("eventsource-error");
-        return;
-      }
-      // 尚未建连成功：关闭后稍后重试，并立刻用轮询兜底
-      closeEventSource();
-      const job = state.currentJob;
-      if (job?.state === "running") startPolling();
-      if (state.autoDockOpen || state.autoScheduler?.state === "running") {
-        ensureAutoPolling();
-      }
-      if (!state.sseReconnectTimer) {
-        state.sseReconnectTimer = window.setTimeout(() => {
-          state.sseReconnectTimer = null;
-          startRealtime();
-        }, SSE_RECONNECT_MS);
-      }
+      if (state.eventSource === es) fallbackToPolling();
     };
     markSseActive();
     startSseWatchdog();
-  } catch (error) {
-    console.error(error);
-    fallbackToPolling("eventsource-throw");
+  } catch {
+    fallbackToPolling();
   }
 }

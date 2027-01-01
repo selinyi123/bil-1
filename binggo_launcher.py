@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.client
+import json
 import subprocess
 import sys
 import time
@@ -57,23 +59,40 @@ def _show_error(message: str) -> None:
             pass
 
 
-def _port_open(host: str, port: int) -> bool:
-    import socket
+def _dashboard_ready(expected_pid: int | None = None) -> bool:
+    from src.app_paths import __version__, user_home
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.4)
-        try:
-            sock.connect((host, port))
-            return True
-        except OSError:
+    # 只向本机读取运行信息，不使用系统代理或跟随重定向。
+    conn = http.client.HTTPConnection(DASHBOARD_HOST, DASHBOARD_PORT, timeout=1.5)
+    try:
+        conn.request("GET", "/api/runtime")
+        response = conn.getresponse()
+        if response.status != 200 or response.headers.get_content_type() != "application/json":
             return False
+        raw = response.read(65537)
+        if len(raw) > 65536:
+            return False
+        data = json.loads(raw)
+        return (
+            isinstance(data, dict) and data.get("ok") is True
+            and data.get("service") == "binggo" and data.get("version") == __version__
+            and data.get("bind_host") == DASHBOARD_HOST and data.get("bind_port") == DASHBOARD_PORT
+            and isinstance(data.get("user_home"), str) and Path(data["user_home"]) == user_home()
+            and type(data.get("pid")) is int and data["pid"] > 0
+            and (expected_pid is None or data["pid"] == expected_pid)
+        )
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        return False
+    finally:
+        conn.close()
 
 
 def _port_available(host: str, port: int) -> bool:
     import socket
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        option = socket.SO_EXCLUSIVEADDRUSE if sys.platform == "win32" else socket.SO_REUSEADDR
+        sock.setsockopt(socket.SOL_SOCKET, option, 1)
         try:
             sock.bind((host, port))
         except OSError:
@@ -89,17 +108,13 @@ def _acquire_windows_mutex() -> bool:
 
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
         kernel32.CreateMutexW(None, False, MUTEX_NAME)
-        already_exists = kernel32.GetLastError() == 183
-        if already_exists:
-            webbrowser.open(DASHBOARD_URL)
-            return False
-        return True
+        return kernel32.GetLastError() != 183
     except Exception:
         return True
 
 
 def _acquire_file_lock() -> bool:
-    """非 Windows：fcntl 文件锁，避免双开竞态。失败则打开浏览器并退出。"""
+    """非 Windows 使用文件锁避免双开，交给主流程确认已有服务。"""
     global _LOCK_FH
     if sys.platform == "win32":
         return True
@@ -122,10 +137,7 @@ def _acquire_file_lock() -> bool:
                 errno.EWOULDBLOCK,
                 errno.EACCES,
             }
-            if busy:
-                webbrowser.open(DASHBOARD_URL)
-                return False
-            return True
+            return not busy
         _LOCK_FH = fh
         return True
     except Exception:
@@ -138,19 +150,19 @@ def _acquire_single_instance() -> bool:
     return _acquire_file_lock()
 
 
-def _wait_for_server(timeout_sec: float = STARTUP_TIMEOUT_SEC) -> bool:
-    deadline = time.time() + timeout_sec
-    while time.time() < deadline:
-        if _port_open(DASHBOARD_HOST, DASHBOARD_PORT):
+def _wait_for_server(proc: subprocess.Popen, timeout_sec: float = STARTUP_TIMEOUT_SEC) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline and proc.poll() is None:
+        if _dashboard_ready(proc.pid):
             return True
         time.sleep(0.25)
     return False
 
 
 def _spawn_server_process() -> subprocess.Popen[bytes]:
-    from src.app_paths import bundle_root, data_dir
+    from src.app_paths import bundle_root, data_dir, is_frozen
 
-    args = [sys.executable, SERVE_FLAG]
+    args = [sys.executable, SERVE_FLAG] if is_frozen() else [sys.executable, str(Path(__file__).resolve()), SERVE_FLAG]
     kwargs: dict = {"cwd": str(bundle_root())}
     if sys.platform == "win32":
         kwargs["creationflags"] = CREATE_NO_WINDOW
@@ -188,7 +200,7 @@ def _stop_process(proc: subprocess.Popen[bytes]) -> int | None:
 def _startup_failure_message(*, log_path: Path, data_root: Path, exit_code: int | None) -> str:
     code_text = str(exit_code) if exit_code is not None else "仍在运行"
     return (
-        "控制台服务启动超时。\n\n"
+        "控制台服务未能就绪。\n\n"
         f"请查看日志：{log_path}\n"
         f"数据目录：{data_root}\n"
         f"服务进程退出码：{code_text}\n\n"
@@ -224,15 +236,12 @@ def main() -> int:
     from src.app_logging import setup_logging
     from src.app_paths import ensure_user_dirs, runtime_label, user_home
 
-    if not _acquire_single_instance():
-        return 0
-
-    if not _port_available(DASHBOARD_HOST, DASHBOARD_PORT):
-        webbrowser.open(DASHBOARD_URL)
-        _show_error(
-            f"控制台已在运行中。\n\n若页面打不开，请关闭占用 {DASHBOARD_PORT} 端口的程序后重试。\n\n{DASHBOARD_URL}"
-        )
-        return 0
+    if not _acquire_single_instance() or not _port_available(DASHBOARD_HOST, DASHBOARD_PORT):
+        if _dashboard_ready():
+            webbrowser.open(DASHBOARD_URL)
+            return 0
+        _show_error(f"未能确认端口 {DASHBOARD_PORT} 上的控制台。请等待启动完成，或检查版本、数据目录和端口占用。")
+        return 1
 
     try:
         ensure_user_dirs()
@@ -248,7 +257,7 @@ def main() -> int:
     print(f"控制台: {DASHBOARD_URL}")
 
     proc = _spawn_server_process()
-    if not _wait_for_server():
+    if not _wait_for_server(proc):
         exit_code = _stop_process(proc)
         _show_error(
             _startup_failure_message(

@@ -140,16 +140,8 @@ export async function loadWatchUsers() {
 
 export function parseWatchMidInput(raw: unknown) {
   const text = String(raw || "").trim();
-  if (!/^\d+$/.test(text)) return null;
-  if (text.length > 16) return null;
-  try {
-    const mid = BigInt(text);
-    if (mid <= 0n) return null;
-    if (mid <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(text);
-    return text;
-  } catch {
-    return null;
-  }
+  if (!/^\d{1,16}$/.test(text)) return null;
+  return text.replace(/^0+/, "") || null;
 }
 
 export async function submitWatchUser(event: Event) {
@@ -206,7 +198,7 @@ export async function submitWatchUser(event: Event) {
   }
 }
 
-export async function removeWatchUser(mid: string | number) {
+export async function removeWatchUser(mid: string) {
   if (!isLoggedIn()) {
     showToast("请先扫码登录", "info", "登录后才能管理监控用户");
     return;
@@ -232,9 +224,9 @@ export function bindWatchUsers() {
 
     const confirmBtn = (event.target as Element).closest<HTMLButtonElement>("[data-watch-confirm]");
     if (confirmBtn && !confirmBtn.disabled) {
-      const mid = Number(confirmBtn.dataset.watchConfirm || 0);
+      const mid = confirmBtn.dataset.watchConfirm;
       const chip = confirmBtn.closest(".watch-user-chip");
-      if (!mid) return;
+      if (!mid || !/^\d+$/.test(mid)) return;
       setButtonLoading(confirmBtn, true);
       try {
         await removeWatchUser(mid);

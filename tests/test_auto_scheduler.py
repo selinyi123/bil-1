@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +42,22 @@ def _bind_resolve(runner: MagicMock, status_factory) -> None:
     runner.resolve_job_status.side_effect = resolve
 
 
+def test_scheduler_sanitizes_both_snapshot_and_live_log(monkeypatch, isolated_home):
+    from web.auto_scheduler import event_hub
+
+    scheduler = AutoScheduler()
+    events = []
+    monkeypatch.setattr(event_hub, "publish", lambda name, data: events.append((name, data)))
+    marker = "should-not-be-shown"
+    message = f"检查失败 api_key={marker}"
+    scheduler._status.message = message
+    scheduler._log("warn", message)
+    snapshot = scheduler.get_status()
+    assert events[0][0] == "auto.log"
+    assert "检查失败" in snapshot["logs"][-1]["message"]
+    assert marker not in str(snapshot) and marker not in str(events)
+
+
 def test_allowed_actions_are_exactly_the_five_registered() -> None:
     """白名单是调度器能点的全集：新增动作必须在此显式登记，不得靠默认放行。"""
     assert ALLOWED_CLICK_ACTIONS == frozenset(
@@ -51,6 +69,109 @@ def test_allowed_actions_are_exactly_the_five_registered() -> None:
             "check_prize",
         }
     )
+
+
+def test_stop_during_account_probe_prevents_late_dispatch_and_overlapping_restart(monkeypatch):
+    runner = MagicMock()
+    runner.is_running.return_value = False
+    runner.get_status.return_value = JobStatus()
+    runner.try_start.return_value = None
+    scheduler = AutoScheduler(job_runner=runner)
+    entered, release, finished, restarted = (threading.Event() for _ in range(4))
+    overlap = []
+
+    def probe(_uid):
+        entered.set()
+        assert release.wait(5)
+        return {"logged_in": True}
+
+    def loop():
+        if not entered.is_set():
+            try:
+                scheduler._run_check_prize_slot("2026-12-26-01-30")
+            finally:
+                finished.set()
+        else:
+            overlap.append(not finished.is_set())
+            restarted.set()
+            scheduler._stop_event.wait(5)
+
+    monkeypatch.setattr(scheduler, "_loop", loop)
+    monkeypatch.setattr("web.auto_scheduler.get_account_profile", probe)
+    monkeypatch.setattr("web.auto_scheduler.resolve_effective_uid", lambda: 42)
+    monkeypatch.setattr("web.app.validate_job_prerequisites", lambda *a: None)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            scheduler.start()
+            assert entered.wait(3)
+            old_stop = scheduler._stop_event
+            stopped = pool.submit(scheduler.stop)
+            assert old_stop.wait(3)
+            new = pool.submit(scheduler.start)
+            release.set()
+            assert stopped.result(5)["state"] == "stopped"
+            assert new.result(5)["state"] == "running"
+            assert restarted.wait(3) and finished.wait(3)
+            assert old_stop.is_set() and old_stop is not scheduler._stop_event
+            assert overlap == [False]
+            assert scheduler.get_status()["message"] == "调度器运行中"
+            assert "2026-12-26-01-30" not in scheduler._done_check_prize
+            runner.try_start.assert_not_called()
+            runner.cancel.assert_not_called()
+        finally:
+            release.set()
+            scheduler.stop()
+
+
+def test_two_simultaneous_starts_keep_one_loop(monkeypatch):
+    scheduler = AutoScheduler(job_runner=MagicMock())
+    entered = threading.Event()
+    release = threading.Event()
+    loops = []
+
+    def pool():
+        entered.set()
+        assert release.wait(5)
+        return []
+
+    def loop():
+        loops.append(threading.current_thread())
+        scheduler._stop_event.wait(5)
+
+    monkeypatch.setattr(scheduler, "_loop", loop)
+    monkeypatch.setattr(scheduler, "_rotation_pool", pool)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first = workers.submit(scheduler.start, rotate_accounts=True)
+            assert entered.wait(3)
+            second = workers.submit(scheduler.start)
+            release.set()
+            assert first.result(5)["state"] == "running"
+            with pytest.raises(RuntimeError, match="已在运行"):
+                second.result(5)
+    finally:
+        release.set()
+        scheduler.stop()
+    assert len(loops) == 1 and not loops[0].is_alive()
+
+
+def test_stop_wakes_waiter_without_cancelling_or_repeating_submitted_job(monkeypatch):
+    runner = MagicMock()
+    runner.is_running.return_value = False
+    runner.get_status.return_value = JobStatus()
+    submitted = threading.Event()
+    runner.try_start.side_effect = lambda *a, **kw: submitted.set() or 77
+    scheduler = AutoScheduler(job_runner=runner)
+    slot = "2026-12-26-01-30"
+    monkeypatch.setattr(scheduler, "_loop", lambda: scheduler._run_check_prize_slot(slot))
+    with _logged_in(llm=True):
+        scheduler.start()
+        assert submitted.wait(3)
+        stopped = scheduler.stop()
+    assert stopped["state"] == "stopped"
+    assert slot in scheduler._done_check_prize
+    runner.try_start.assert_called_once()
+    runner.cancel.assert_not_called()
 
 
 def test_click_rejects_forbidden_action() -> None:
@@ -129,7 +250,25 @@ def test_collision_skips_slot_instead_of_stopping_scheduler() -> None:
     assert scheduler._status.state != "fatal"
     assert scheduler._status.fatal_error in (None, "")
     assert key in scheduler._done_refresh  # 本槽跳过，不在同一小时内反复重试
+    runner.is_running.assert_called_once_with()  # 首步撞车后不能继续后两步
+    assert scheduler._status.refresh_batch_key is None
+    assert "跳过" in scheduler._status.message
     runner.cancel.assert_not_called()  # 绝不取消对方正在跑的任务
+
+
+@pytest.mark.parametrize("rotated", [None, 999002])
+def test_scheduler_rejects_a_different_uid_after_account_probe(rotated, isolated_home):
+    runner = MagicMock()
+    runner.is_running.return_value = False
+    runner.get_status.return_value = JobStatus()
+    runner.try_start.return_value = None
+    scheduler = AutoScheduler(job_runner=runner)
+    with patch("web.auto_scheduler.get_account_profile", return_value={"logged_in": True, "mid": 999001}), patch(
+        "web.auto_scheduler.resolve_effective_uid", return_value=999002
+    ):
+        result = scheduler._click_and_wait("check_prize", rotate_to_uid=rotated)
+    runner.try_start.assert_not_called()
+    assert result["skipped"] and "切换" in result["message"]
 
 
 def test_collision_in_triple_slot_skips_without_stopping() -> None:
@@ -263,6 +402,110 @@ def test_click_and_wait_interrupted_raises(isolated_home: Path) -> None:
         with pytest.raises(RuntimeError, match="中断"):
             scheduler._click_and_wait("refresh_status")
     runner.cancel.assert_not_called()
+
+
+@pytest.mark.parametrize("read_after_jump", [False, True])
+def test_resume_publishes_next_slot_without_replaying_a_missed_triple(monkeypatch, isolated_home, read_after_jump):
+    import web.auto_scheduler as auto
+
+    now = datetime(2026, 12, 27, 14, 4, 58, tzinfo=auto.CN_TZ)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    runner = MagicMock()
+    runner.get_status.return_value = JobStatus()
+    scheduler = AutoScheduler(job_runner=runner)
+    scheduler._status.state = "running"
+    snapshots = []
+    ticks = iter([70, 1, 0])
+
+    def wait(seconds):
+        nonlocal now
+        jump = next(ticks)
+        if not jump:
+            scheduler._stop_event.set()
+            return
+        now += timedelta(seconds=jump)
+        if read_after_jump:
+            assert "14:10" in scheduler.get_status()["next_slot"]["at"]
+
+    def publish(event, data):
+        if event == "auto.snapshot":
+            snapshots.append(data["next_slot"]["at"])
+
+    monkeypatch.setattr(auto, "datetime", Clock)
+    monkeypatch.setattr(auto, "_AUTO_SNAPSHOT_MIN_INTERVAL_SEC", 0)
+    monkeypatch.setattr(auto.event_hub, "publish", publish)
+    monkeypatch.setattr(scheduler._stop_event, "wait", wait)
+    scheduler._loop()
+    runner.try_start.assert_not_called()
+    assert snapshots == ["2026-12-27 14:05:00", "2026-12-27 14:10:00"]
+
+
+@pytest.mark.parametrize("attention", ["partial", "incomplete", "unknown"])
+def test_refresh_progress_keeps_skipped_and_partial_steps_when_the_next_job_runs(monkeypatch, isolated_home, attention):
+    scheduler = AutoScheduler()
+    seen = []
+
+    def run_step(action, *, pipeline_index):
+        scheduler._set_pipeline(active=True, step_index=pipeline_index, waiting=True)
+        steps = scheduler.get_status()["refresh_pipeline"]["steps"]
+        seen.append((action, [step["status"] for step in steps]))
+        if action == "refresh_watch":
+            exc = RuntimeError("部分完成")
+            exc.error_kind = "business_partial"
+            raise exc
+        return {"skipped": action == "refresh_all", "job": {"state": "success", "attention": attention}}
+
+    monkeypatch.setattr(scheduler, "_schedule_auto_snapshot", lambda **kwargs: None)
+    monkeypatch.setattr(scheduler, "_click_and_wait", run_step)
+    scheduler._run_refresh_batch("2026-12-27-21")
+    assert seen == [
+        ("refresh_all", ["waiting", "pending", "pending"]),
+        ("refresh_watch", ["skipped", "waiting", "pending"]),
+        ("refresh_status", ["skipped", "partial", "waiting"]),
+    ]
+    status = scheduler.get_status()
+    assert not status["refresh_pipeline"]["active"]
+    assert [s["status"] for s in status["refresh_pipeline"]["steps"]] == ["skipped", "partial", attention]
+    assert status["refresh_batch_key"] == "2026-12-27-21"
+    assert "跳过" in status["logs"][-1]["message"] and "部分完成" in status["logs"][-1]["message"]
+
+
+@pytest.mark.parametrize("stop_at", ["complete", "collision", "fatal"])
+def test_refresh_snapshot_never_mixes_finished_steps_with_previous_phase(monkeypatch, isolated_home, stop_at):
+    scheduler = AutoScheduler()
+    scheduler._status.state = "running"
+    scheduler._status.refresh_batch_key = "2026-12-27-18"
+    snapshots = []
+
+    def run_step(action, *, pipeline_index):
+        scheduler._set_phase("等待结束")
+        scheduler._set_pipeline(active=True, step_index=pipeline_index, waiting=True)
+        if pipeline_index == 1:
+            if stop_at == "collision":
+                raise CollisionError("busy")
+            if stop_at == "fatal":
+                raise RuntimeError("等待「监控」超时")
+        return {"skipped": False}
+
+    monkeypatch.setattr(scheduler, "_schedule_auto_snapshot", lambda **kw: snapshots.append(scheduler.get_status()))
+    monkeypatch.setattr(scheduler, "_click_and_wait", run_step)
+    scheduler._run_refresh_batch("2026-12-27-21")
+    status = scheduler.get_status()
+    if stop_at == "fatal":
+        assert status["state"] == "fatal"
+        assert all(s["status"] not in {"waiting", "active"} for s in status["refresh_pipeline"]["steps"])
+        return
+    expected = ["done", "done", "done"] if stop_at == "complete" else ["done", "skipped", "skipped"]
+    assert [s["status"] for s in status["refresh_pipeline"]["steps"]] == expected
+    assert status["refresh_batch_key"] == "2026-12-27-21"
+    finished = [s for s in snapshots if s["refresh_batch_key"] == "2026-12-27-21"]
+    assert finished and all(s["current_phase"] == "等待下一刻度" for s in finished)
+    assert all(not s["refresh_pipeline"]["active"] for s in finished)
 
 
 def test_next_slot_before_refresh() -> None:

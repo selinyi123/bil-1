@@ -1,6 +1,9 @@
 """中奖深检（draw_check）测试。"""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from src.draw_check import DEFAULT_KEYWORDS, check_prize_draw, judge_keywords
 from src.message_types import MessageEntry, MessageType
 
@@ -16,6 +19,13 @@ def test_judge_keywords_blacklist_overrides() -> None:
     assert judge_keywords("中了但取消", patterns2) is False
 
 
+def test_default_reservation_exclusion_beats_generic_congratulations() -> None:
+    template = Path(__file__).resolve().parents[1] / "config" / "notify.json.example"
+    assert json.loads(template.read_text(encoding="utf-8"))["keywords"] == DEFAULT_KEYWORDS
+    assert not judge_keywords("恭喜你预约成功，开奖后将通知你")
+    assert judge_keywords("恭喜你中奖，请填写地址")
+
+
 def test_judge_keywords_empty() -> None:
     assert judge_keywords("", DEFAULT_KEYWORDS) is False
     assert judge_keywords("随便什么", []) is False
@@ -24,7 +34,7 @@ def test_judge_keywords_empty() -> None:
     assert judge_keywords("恭喜中奖，请填写地址", []) is False
 
 
-def _entry(talker_id: int, text: str, title: str = "") -> MessageEntry:
+def _entry(talker_id: int, text: str, title: str = "", seqno: int = 5) -> MessageEntry:
     return MessageEntry(
         msg_type=MessageType.REPLY,
         id=f"{talker_id}-{text}",
@@ -34,7 +44,7 @@ def _entry(talker_id: int, text: str, title: str = "") -> MessageEntry:
         title=title,
         text=text,
         unread_count=0,
-        raw={},
+        raw={"sender_uid": talker_id, "msg_seqno": seqno},
     )
 
 
@@ -49,7 +59,7 @@ def test_check_prize_draw_hits_and_pushes(monkeypatch) -> None:
         DmSession(talker_id=10, talker_name="路人", unread_count=1, timestamp=1, last_text="", is_follow=True, system_msg_type=0, raw={}),
     ]
     dm_messages = {
-        9: [_entry(9, "您好，您中奖了，请填写收货信息"), _entry(9, "另一个消息")],
+        9: [_entry(9, "您好，您中奖了，请填写收货信息"), _entry(9, "另一个消息", seqno=4)],
         10: [_entry(10, "你好")],
     }
     marked: list[int] = []
@@ -70,7 +80,7 @@ def test_check_prize_draw_hits_and_pushes(monkeypatch) -> None:
     monkeypatch.setattr(
         draw_check,
         "send_notify",
-        lambda title, desp="": sent_payloads.append((title, desp)) or {"sent": ["sct"], "skipped": []},
+        lambda title, desp="", **_: sent_payloads.append((title, desp)) or {"sent": ["sct"], "skipped": []},
     )
 
     result = check_prize_draw(None)
@@ -97,7 +107,7 @@ def test_check_prize_draw_explicit_empty_keywords_disables_detection(monkeypatch
     monkeypatch.setattr(
         draw_check,
         "send_notify",
-        lambda title, desp="": sent.append(title) or {"sent": ["sct"], "skipped": []},
+        lambda title, desp="", **_: sent.append(title) or {"sent": ["sct"], "skipped": []},
     )
 
     result = check_prize_draw(None, keywords=[])
@@ -113,7 +123,7 @@ def test_check_prize_draw_no_hits_no_push(monkeypatch) -> None:
 
     monkeypatch.setattr(draw_check, "list_feed", lambda client, msg_type: ([], {}))
     monkeypatch.setattr(draw_check, "list_dm_sessions", lambda client, size: [])
-    monkeypatch.setattr(draw_check, "send_notify", lambda title, desp="": sent.append(title) or {"sent": [], "skipped": []})
+    monkeypatch.setattr(draw_check, "send_notify", lambda title, desp="", **_: sent.append(title) or {"sent": [], "skipped": []})
 
     result = check_prize_draw(None)
     assert result["total"] == 0
@@ -162,7 +172,7 @@ def _make_dm_harness(monkeypatch, *, send_result, mark_side_effect=None):
     monkeypatch.setattr(
         draw_check,
         "send_notify",
-        lambda title, desp="": sent.append((title, desp)) or send_result,
+        lambda title, desp="", **_: sent.append((title, desp)) or send_result,
     )
     return marked, sent
 

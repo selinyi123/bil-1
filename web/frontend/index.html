@@ -6,9 +6,6 @@
   <meta name="description" content="Binggo — 聚合 B 站抽奖 UP 合集，增量发现活动、本地管理参与状态，Web 控制台一键参与。" />
   <title>Binggo · B站抽奖助手</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Noto+Serif+SC:wght@400;600;700&display=swap" rel="stylesheet" />
   <script>
     try {
       if (
@@ -21,48 +18,6 @@
   </script>
 </head>
 <body>
-  <div class="progress-banner" id="progress-banner" hidden>
-    <div class="progress-banner-shell">
-      <div class="progress-banner-glow" aria-hidden="true"></div>
-      <div class="progress-banner-inner">
-        <div class="progress-banner-head">
-          <div class="progress-banner-meta">
-            <div class="progress-ring" aria-hidden="true">
-              <svg class="progress-ring-svg" viewBox="0 0 36 36">
-                <circle class="progress-ring-track" cx="18" cy="18" r="15.5" />
-                <circle class="progress-ring-fill" id="progress-ring" cx="18" cy="18" r="15.5" />
-              </svg>
-            </div>
-            <div class="progress-banner-copy">
-              <span class="progress-chip" id="progress-chip">运行中</span>
-              <h2 class="progress-title" id="progress-label">任务运行中…</h2>
-            </div>
-          </div>
-          <div class="progress-percent-wrap">
-            <span class="progress-percent" id="progress-percent">0</span>
-            <span class="progress-percent-suffix">%</span>
-          </div>
-        </div>
-        <div class="progress-track-wrap">
-          <div
-            class="progress-track"
-            id="progress-track"
-            role="progressbar"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow="0"
-            aria-labelledby="progress-label"
-          >
-            <div class="progress-fill" id="progress-fill"></div>
-            <div class="progress-fill-glow" id="progress-fill-glow" aria-hidden="true"></div>
-            <div class="progress-fill-shine" id="progress-fill-shine" aria-hidden="true"></div>
-          </div>
-        </div>
-        <p class="progress-detail" id="progress-detail"></p>
-        <div class="progress-pipeline" id="progress-steps" hidden></div>
-      </div>
-    </div>
-  </div>
   <div class="job-result-banner" id="job-result-banner" role="status" aria-live="polite" aria-atomic="true" hidden>
     <div class="job-result-shell">
       <div class="job-result-head">
@@ -112,95 +67,22 @@
     </div>
   </dialog>
 
-  <div class="auto-dock" id="auto-dock">
-    <button type="button" class="auto-dock-toggle" id="auto-dock-toggle" aria-expanded="false">
-      <span class="auto-dock-icon" aria-hidden="true">⏱</span>
-      <span class="auto-dock-label">定时点击</span>
-      <span class="auto-dock-toggle-meta" id="auto-dock-toggle-meta" hidden>—</span>
-      <span class="auto-dock-badge" id="auto-dock-badge" hidden>运行中</span>
-    </button>
-    <div class="auto-dock-panel" id="auto-dock-panel" aria-hidden="true">
-      <div class="auto-dock-head">
-        <div class="auto-dock-head-copy">
-          <p class="auto-dock-eyebrow">Auto Scheduler</p>
-          <p class="auto-dock-title">定时点击监视器</p>
-          <p class="auto-dock-message" id="auto-dock-status">尚未启动</p>
-        </div>
-        <button type="button" class="btn btn-secondary btn-compact btn-pill auto-dock-collapse" id="auto-dock-collapse" aria-label="收起">收起</button>
+  <dialog class="confirm-modal" id="history-detail" aria-labelledby="history-title">
+    <form method="dialog" class="confirm-panel confirm-panel-wide">
+      <div class="history-head">
+        <h2 class="section-title" id="history-title">任务详情</h2>
+        <button class="btn btn-secondary btn-compact btn-pill" autofocus>关闭</button>
       </div>
-      <div class="auto-dock-body">
-        <div class="auto-dock-hero">
-          <div class="auto-dock-hero-top">
-            <span class="auto-dock-meta-label">距下一刻度</span>
-            <span class="auto-dock-phase-chip" id="auto-dock-phase">等待中</span>
-          </div>
-          <strong class="auto-dock-countdown" id="auto-dock-countdown">—</strong>
-          <p class="auto-dock-hero-hint" id="auto-dock-hint">—</p>
-        </div>
-        <div class="auto-dock-summary">
-          <div class="auto-dock-summary-row">
-            <span class="auto-dock-meta-label">调度</span>
-            <strong class="auto-dock-job-value" id="auto-dock-scheduler">—</strong>
-          </div>
-          <div class="auto-dock-summary-divider" aria-hidden="true"></div>
-          <div class="auto-dock-summary-row">
-            <span class="auto-dock-meta-label">抽奖任务</span>
-            <strong class="auto-dock-job-value" id="auto-dock-job">—</strong>
-          </div>
-        </div>
-        <div class="auto-dock-pipeline-block">
-          <div class="auto-dock-pipeline-head">
-            <span class="auto-dock-meta-label">刷新批次</span>
-            <span class="auto-dock-pipeline-note">整点串行执行</span>
-          </div>
-          <div class="auto-dock-pipeline" id="auto-dock-pipeline"></div>
-        </div>
-        <label class="auto-dock-rotate" id="auto-dock-rotate-row">
-          <input type="checkbox" id="auto-dock-rotate" />
-          <span class="auto-dock-rotate-copy">
-            <span class="auto-dock-rotate-title">多账号轮转</span>
-            <span class="auto-dock-rotate-hint">每个刻度轮到一个账号；仅本次运行有效，停止即失效</span>
-            <span class="auto-dock-rotate-warn">各账号会参与<b>同一批</b>活动。多个号参与同一抽奖通常违反活动规则，中奖可能被取消，也是较强的账号关联信号；未给每个号配独立代理时还会共用同一出口 IP。</span>
-          </span>
-        </label>
-        <div class="auto-dock-actions">
-          <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-start">启动调度</button>
-          <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-stop" hidden>停止调度</button>
-        </div>
-        <div class="auto-dock-fatal" id="auto-dock-fatal" hidden>
-          <p class="auto-dock-fatal-title">已停机</p>
-          <p class="auto-dock-fatal-text" id="auto-dock-fatal-text"></p>
-        </div>
-        <p class="auto-dock-safety">仅点击五个按钮 · 撞车即停 · 不取消抽奖任务</p>
-      </div>
-    </div>
-  </div>
-
-  <div class="log-dock is-idle" id="log-dock" data-tone="idle">
-    <button type="button" class="log-dock-toggle" id="log-dock-toggle" aria-expanded="false">
-      <span class="log-dock-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
-      </span>
-      <span class="log-dock-label">任务日志</span>
-      <span class="log-dock-badge" id="log-dock-badge" hidden>运行中</span>
-    </button>
-    <div class="log-dock-panel" id="log-dock-panel" aria-hidden="true">
-      <div class="log-dock-head">
-        <div class="log-dock-head-copy">
-          <div class="log-dock-title-row">
-            <p class="log-dock-title">任务日志</p>
-            <span class="log-dock-status is-idle" id="log-dock-status">空闲</span>
-          </div>
-          <p class="log-dock-message" id="job-message">暂无任务</p>
-        </div>
-        <button type="button" class="btn btn-ghost btn-compact btn-pill log-dock-collapse" id="log-dock-collapse" aria-label="收起">收起</button>
-      </div>
-      <div class="log-dock-body" id="log-dock-body">
-        <pre class="log-box" id="job-log"></pre>
-        <span class="log-dock-pin-hint" id="log-dock-pin-hint" hidden>已跟随最新日志</span>
-      </div>
-    </div>
-  </div>
+      <p class="caption" id="history-meta"></p>
+      <p id="history-message" role="status"></p>
+      <p id="history-advice" hidden></p>
+      <section id="history-receipts" aria-label="参与回执" hidden></section>
+      <details id="history-log-panel" hidden>
+        <summary>任务日志</summary>
+        <pre class="log-box" id="history-log" tabindex="0" aria-label="任务日志摘要"></pre>
+      </details>
+    </form>
+  </dialog>
 
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
@@ -270,15 +152,152 @@
 
     <div class="main-shell">
       <header class="topbar">
-        <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-label="切换侧边栏">☰</button>
+        <button type="button" class="sidebar-toggle" id="sidebar-toggle" aria-controls="sidebar" aria-expanded="false" aria-label="切换侧边栏">☰</button>
         <div class="topbar-copy">
-          <p class="eyebrow">本地控制台</p>
           <h1 class="page-title" id="page-title">概览</h1>
           <p class="page-subtitle" id="page-subtitle">账号状态、活动统计与快捷操作。</p>
+        </div>
+        <div class="console-tools">
+          <span class="connection-status" id="connection-status" role="status" title="浏览器与本机 Binggo 服务的连接状态">正在连接</span>
+          <div class="auto-dock" id="auto-dock">
+            <button type="button" class="auto-dock-toggle" id="auto-dock-toggle" aria-label="定时调度" aria-controls="auto-dock-panel" aria-expanded="false">
+              <span class="auto-dock-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></span>
+              <span class="auto-dock-label">定时调度</span>
+              <span class="auto-dock-toggle-meta" id="auto-dock-toggle-meta" hidden>—</span>
+              <span class="auto-dock-badge" id="auto-dock-badge" hidden>运行中</span>
+            </button>
+            <div class="auto-dock-panel" id="auto-dock-panel" role="region" aria-label="定时调度" inert aria-hidden="true">
+              <div class="auto-dock-head">
+                <div class="auto-dock-head-copy">
+                  <p class="auto-dock-title">定时调度</p>
+                  <p class="auto-dock-message" id="auto-dock-status">尚未启动</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-compact btn-pill auto-dock-collapse" id="auto-dock-collapse" aria-label="收起定时调度">收起</button>
+              </div>
+              <div class="auto-dock-body">
+                <div class="auto-dock-hero">
+                  <div class="auto-dock-hero-top">
+                    <span class="auto-dock-meta-label">距离下次执行</span>
+                    <span class="auto-dock-mode" id="auto-dock-mode"></span>
+                  </div>
+                  <strong class="auto-dock-countdown" id="auto-dock-countdown">—</strong>
+                  <p class="auto-dock-hero-hint" id="auto-dock-hint">—</p>
+                </div>
+                <div class="auto-dock-summary">
+                  <div class="auto-dock-summary-row">
+                    <span class="auto-dock-meta-label">调度</span>
+                    <strong class="auto-dock-job-value" id="auto-dock-scheduler">—</strong>
+                  </div>
+                  <div class="auto-dock-summary-divider" aria-hidden="true"></div>
+                  <div class="auto-dock-summary-row">
+                    <span class="auto-dock-meta-label">最近任务</span>
+                    <strong class="auto-dock-job-value" id="auto-dock-job">—</strong>
+                  </div>
+                </div>
+                <div class="auto-dock-pipeline-block">
+                  <div class="auto-dock-pipeline-head">
+                    <span class="auto-dock-meta-label">刷新批次</span>
+                    <span class="auto-dock-pipeline-note">整点串行执行</span>
+                  </div>
+                  <div class="auto-dock-pipeline" id="auto-dock-pipeline"></div>
+                </div>
+                <div class="extra-schedule"></div>
+                <label class="auto-dock-rotate" id="auto-dock-rotate-row">
+                  <input type="checkbox" id="auto-dock-rotate" />
+                  <span class="auto-dock-rotate-copy">
+                    <span class="auto-dock-rotate-title">多账号轮转</span>
+                    <span class="auto-dock-rotate-hint">按计划轮换账号，停止后重置。请先核对活动规则。</span>
+                    <span class="auto-dock-rotate-warn">多个账号可能参与同一活动，存在违反活动规则、取消中奖资格及关联账号的风险。未单独配置代理时会共用出口 IP。</span>
+                  </span>
+                </label>
+                <div class="auto-dock-actions">
+                  <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-start">启动调度</button>
+                  <button type="button" class="btn btn-primary btn-pill auto-dock-action-btn" id="auto-dock-stop" hidden>停止调度</button>
+                </div>
+                <div class="auto-dock-fatal" id="auto-dock-fatal" hidden>
+                  <p class="auto-dock-fatal-title">已停机</p>
+                  <p class="auto-dock-fatal-text" id="auto-dock-fatal-text"></p>
+                </div>
+                <p class="auto-dock-safety">启动后会实际参与抽奖，并按配置发送中奖通知。遇到任务冲突时跳过本次。</p>
+                <details class="auto-log">
+                  <summary>调度记录</summary>
+                  <div id="auto-log-list">暂无记录</div>
+                </details>
+              </div>
+            </div>
+          </div>
+
+          <div class="log-dock is-idle" id="log-dock" data-tone="idle">
+            <button type="button" class="log-dock-toggle" id="log-dock-toggle" aria-label="任务日志" aria-controls="log-dock-panel" aria-expanded="false">
+              <span class="log-dock-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
+              </span>
+              <span class="log-dock-label">任务日志</span>
+              <span class="log-dock-badge" id="log-dock-badge" hidden>运行中</span>
+            </button>
+            <div class="log-dock-panel" id="log-dock-panel" role="region" aria-label="任务日志" inert aria-hidden="true">
+              <div class="log-dock-head">
+                <div class="log-dock-head-copy">
+                  <div class="log-dock-title-row">
+                    <p class="log-dock-title">任务日志</p>
+                    <span class="log-dock-status is-idle" id="log-dock-status">空闲</span>
+                  </div>
+                  <p class="log-dock-message" id="job-message">暂无任务</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-compact btn-pill log-dock-collapse" id="log-dock-collapse" aria-label="收起任务日志">收起</button>
+              </div>
+              <div class="log-dock-body" id="log-dock-body">
+                <pre class="log-box" id="job-log" tabindex="0" aria-label="任务日志内容"></pre>
+                <span class="log-dock-pin-hint" id="log-dock-pin-hint" hidden>已跟随最新日志</span>
+              </div>
+            </div>
+          </div>
         </div>
       </header>
 
       <main class="content-area">
+        <div class="progress-banner" id="progress-banner" hidden>
+          <div class="progress-banner-shell">
+            <div class="progress-banner-glow" aria-hidden="true"></div>
+            <div class="progress-banner-inner">
+              <div class="progress-banner-head">
+                <div class="progress-banner-meta">
+                  <div class="progress-ring" aria-hidden="true">
+                    <svg class="progress-ring-svg" viewBox="0 0 36 36">
+                      <circle class="progress-ring-track" cx="18" cy="18" r="15.5" />
+                      <circle class="progress-ring-fill" id="progress-ring" cx="18" cy="18" r="15.5" />
+                    </svg>
+                  </div>
+                  <div class="progress-banner-copy">
+                    <span class="progress-chip" id="progress-chip">运行中</span>
+                    <h2 class="progress-title" id="progress-label">任务运行中…</h2>
+                  </div>
+                </div>
+                <div class="progress-percent-wrap">
+                  <span class="progress-percent" id="progress-percent">0</span>
+                  <span class="progress-percent-suffix">%</span>
+                </div>
+              </div>
+              <div class="progress-track-wrap">
+                <div
+                  class="progress-track"
+                  id="progress-track"
+                  role="progressbar"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow="0"
+                  aria-labelledby="progress-label"
+                >
+                  <div class="progress-fill" id="progress-fill"></div>
+                  <div class="progress-fill-glow" id="progress-fill-glow" aria-hidden="true"></div>
+                  <div class="progress-fill-shine" id="progress-fill-shine" aria-hidden="true"></div>
+                </div>
+              </div>
+              <p class="progress-detail" id="progress-detail"></p>
+              <div class="progress-pipeline" id="progress-steps" hidden></div>
+            </div>
+          </div>
+        </div>
         <section class="view-section active" id="section-overview" data-title="概览" data-subtitle="账号状态、活动统计与快捷操作。">
           <div class="overview-stack">
             <article class="panel onboarding-panel" id="onboarding-panel" hidden>
@@ -307,17 +326,35 @@
               <p class="caption">加载账号信息中…</p>
             </article>
 
+            <button class="btn runtime-alert" id="runtime-alert" type="button" aria-controls="runtime-check" hidden></button>
+
             <div class="stats-grid" id="stats-grid"></div>
 
             <article class="panel quick-actions">
               <h2 class="section-title">快捷操作</h2>
-              <p class="section-desc quick-actions-desc">从 UP 合集或监控用户动态增量更新活动链接，或直接进入活动列表参与抽奖。</p>
+              <p class="section-desc quick-actions-desc">更新活动链接会检查全部数据源，刷新状态只核对本机的开奖时间。</p>
               <div class="action-row quick-actions-row">
                 <button class="btn btn-primary btn-pill" data-action="refresh_watch">更新监控用户动态</button>
-                <button class="btn btn-secondary btn-pill" data-action="refresh_status">刷新任务状态</button>
+                <button class="btn btn-secondary btn-pill" data-action="refresh_status">刷新活动状态</button>
                 <button class="btn btn-secondary btn-pill" data-action="refresh_all">一键更新活动链接</button>
                 <button class="btn btn-ghost btn-pill" data-section-jump="activities">查看活动列表</button>
               </div>
+            </article>
+
+            <article class="panel" id="recent-jobs" aria-labelledby="recent-jobs-title">
+              <div class="history-head">
+                <div>
+                  <h2 class="section-title" id="recent-jobs-title">最近任务</h2>
+                  <span class="caption">本机保留 7 天，展示最近 30 条</span>
+                </div>
+                <div class="history-actions">
+                  <button class="btn btn-secondary btn-compact btn-pill" id="history-attention" aria-pressed="false">只看需留意</button>
+                  <button class="btn btn-ghost btn-compact btn-pill" id="history-refresh" aria-label="刷新最近任务">刷新</button>
+                </div>
+              </div>
+              <p id="history-error" role="status" hidden></p>
+              <div id="history-list" aria-busy="true">正在读取任务记录…</div>
+              <button class="btn btn-ghost btn-compact btn-pill" id="history-more" aria-expanded="false" aria-controls="history-list" hidden></button>
             </article>
 
             <article class="panel participate-settings">
@@ -339,7 +376,7 @@
               </p>
               <div class="participate-text-fields" id="participate-text-fields">
                 <label class="field-label" for="participate-text-input" id="participate-text-label">当前文案</label>
-                <textarea id="participate-text-input" class="textarea" rows="2" maxlength="233" placeholder="好运连连！"></textarea>
+                <textarea id="participate-text-input" class="textarea" rows="2" maxlength="233" placeholder="好运连连！" disabled></textarea>
                 <div class="participate-settings-foot">
                   <span class="caption" id="participate-text-hint">最多 233 字</span>
                   <span class="inline-feedback" id="participate-text-feedback" hidden></span>
@@ -401,74 +438,79 @@
               </div>
             </article>
 
-            <article class="panel project-showcase">
+            <article class="panel project-showcase" id="runtime-check" aria-labelledby="runtime-title">
               <div class="project-showcase-grid">
                 <div class="project-showcase-main">
                   <div class="project-showcase-intro">
-                    <p class="eyebrow">Open Source</p>
-                    <h2 class="project-showcase-title">bilibinggo</h2>
-                    <p class="project-showcase-desc">聚合 B 站抽奖 UP 合集，增量发现活动、本地管理参与状态，Web 控制台一键参与互动 / 转发 / 预约抽奖。</p>
+                    <p class="eyebrow">本机配置</p>
+                    <h2 class="project-showcase-title" id="runtime-title" tabindex="-1">运行自检</h2>
+                    <p id="runtime-health-hint" role="status">正在读取本机配置…</p>
                   </div>
-                  <ul class="project-highlights" aria-label="项目能力">
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">本地 SQLite</span>
-                      <span class="project-highlight-text">活动、参与与任务落盘，数据只在你的电脑上</span>
-                    </li>
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">实时进度</span>
-                      <span class="project-highlight-text">SSE 推送任务日志，断线自动回退轮询</span>
-                    </li>
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">本机私有</span>
-                      <span class="project-highlight-text">仅绑定 127.0.0.1，Cookie 与密钥不上传</span>
-                    </li>
-                    <li class="project-highlight">
-                      <span class="project-highlight-title">跨平台包</span>
-                      <span class="project-highlight-text">Windows 安装 / 便携，macOS Apple Silicon</span>
-                    </li>
-                  </ul>
+                  <ul id="runtime-findings" aria-label="自检结果"></ul>
+                  <p class="project-showcase-desc">检查本机文件权限、登录文件、模型配置和服务地址。不会连接平台验证登录或发送通知。</p>
                   <div class="project-showcase-actions">
-                    <a class="btn btn-primary btn-pill project-btn" href="https://github.com/luovicter-collab/bilibinggo" target="_blank" rel="noopener">访问 GitHub 仓库</a>
-                    <a class="btn btn-secondary btn-pill project-btn" href="https://github.com/luovicter-collab" target="_blank" rel="noopener">作者 victor</a>
+                    <button type="button" class="btn btn-secondary btn-pill" id="refresh-runtime">重新自检</button>
                     <button type="button" class="btn btn-ghost btn-pill" id="export-diagnostics">导出诊断包</button>
                   </div>
                 </div>
                 <div class="project-showcase-side">
                   <div class="project-meta">
-                    <div class="project-meta-row">
-                      <span class="project-info-label">Repository</span>
-                      <span class="project-info-value">luovicter-collab / bilibinggo</span>
-                    </div>
                     <div class="project-meta-pairs">
                       <div class="project-meta-item">
-                        <span class="project-info-label">Author</span>
-                        <span class="project-info-value">victor</span>
-                      </div>
-                      <div class="project-meta-item">
-                        <span class="project-info-label">License</span>
-                        <span class="project-info-value">MIT</span>
-                      </div>
-                      <div class="project-meta-item">
-                        <span class="project-info-label">Version</span>
+                        <span class="project-info-label">Binggo 版本</span>
                         <span class="project-info-value" id="runtime-version">—</span>
                       </div>
                       <div class="project-meta-item">
-                        <span class="project-info-label">Runtime</span>
+                        <span class="project-info-label">运行方式</span>
                         <span class="project-info-value" id="runtime-label">—</span>
                       </div>
                     </div>
-                    <div class="project-meta-row project-meta-row--path">
+                    <div class="project-meta-row">
                       <span class="project-info-label">数据目录</span>
-                      <span class="project-info-value project-meta-path" id="runtime-data-dir" title="">—</span>
+                      <span class="project-info-value project-meta-path" id="runtime-data-dir">—</span>
+                    </div>
+                    <div class="project-meta-row">
+                      <button type="button" class="btn btn-secondary btn-compact btn-pill" id="copy-user-dir" disabled>复制用户目录</button>
+                      <input class="input" id="runtime-home" aria-label="用户目录" readonly hidden>
+                      <span class="caption">完整备份请保留 config 和 data。用户目录含登录凭据，请妥善保管。</span>
                     </div>
                   </div>
                   <div class="project-showcase-side-actions">
                     <button type="button" class="btn btn-secondary btn-pill btn-compact" id="check-updates">检查更新</button>
-                    <a class="btn btn-ghost btn-pill btn-compact" id="open-releases" href="https://github.com/luovicter-collab/bilibinggo/releases" target="_blank" rel="noopener">Releases</a>
+                    <a class="btn btn-ghost btn-pill btn-compact" id="open-releases" href="https://github.com/selinyi123/bil-1/releases" target="_blank" rel="noopener">版本记录</a>
+                    <a class="btn btn-ghost btn-pill btn-compact" href="https://github.com/selinyi123/bil-1" target="_blank" rel="noopener">GitHub</a>
                   </div>
-                  <p class="caption" id="runtime-health-hint" hidden></p>
+                  <span class="caption">bilibinggo · victor · MIT</span>
                 </div>
               </div>
+              <section class="db-backups" aria-labelledby="backup-title">
+                <div class="backup-header">
+                  <h3 id="backup-title">数据库快照</h3>
+                  <span class="caption" id="backup-usage"></span>
+                  <button class="btn btn-ghost btn-compact btn-pill" type="button" id="backup-refresh">刷新列表</button>
+                </div>
+                <p>升级旧库前自动保存快照。恢复演练在临时副本中进行，当前数据库保持不变。</p>
+                <div class="backup-controls">
+                  <select class="input" id="backup-select" aria-label="选择演练快照" aria-describedby="backup-details" disabled></select>
+                  <span class="caption" id="backup-details" hidden></span>
+                  <button class="btn btn-secondary btn-pill" type="button" id="backup-rehearse" data-settings-action="rehearse" disabled>恢复演练</button>
+                  <button class="btn btn-primary btn-pill" type="button" id="backup-create" data-settings-action="backup" disabled>创建快照</button>
+                </div>
+                <p class="backup-busy">任务运行中，结束后可创建快照或演练。</p>
+                <p id="backup-status" role="status" aria-atomic="true">正在读取本机快照…</p>
+                <div id="backup-report" hidden>
+                  <strong id="backup-totals"></strong>
+                  <table aria-label="快照内的参与记录与清理归属">
+                    <thead><tr>
+                      <th scope="col">账号 UID</th><th scope="col">参与记录</th><th scope="col">动作回执</th>
+                      <th scope="col">精确转发</th><th scope="col">旧版转发</th><th scope="col">新增关注</th>
+                    </tr></thead>
+                    <tbody></tbody>
+                  </table>
+                  <p id="backup-description"></p>
+                </div>
+                <span class="caption">快照只包含数据库，保存在数据目录下的 <bdi>db-backups</bdi> 文件夹。含个人记录，请勿外发。</span>
+              </section>
             </article>
           </div>
         </section>
@@ -550,17 +592,42 @@
           </div>
         </section>
 
-        <section class="view-section" id="section-activities" data-title="活动" data-subtitle="展示可参与、已参加或已结束的活动。">
+        <section class="view-section" id="section-activities" data-title="活动" data-subtitle="按奖品、类型与活动状态查找抽奖。">
           <div class="panel activities-panel">
-            <div class="panel-head panel-head-row">
-              <p class="section-desc">未参加且已过期的活动会自动从列表隐藏，本地历史记录仍会保留。</p>
-              <button class="btn btn-ghost btn-compact btn-pill" data-action="refresh_status">刷新任务状态</button>
+            <div class="filters activities-filters">
+              <div class="activity-search-row">
+                <input type="search" id="filter-q" class="input filter-search" placeholder="搜索奖品、活动名或动态 ID" aria-label="搜索活动" />
+                <button type="button" class="btn btn-ghost btn-compact btn-pill" id="reset-filters">重置筛选</button>
+                <button type="button" class="btn btn-secondary btn-compact btn-pill" data-action="refresh_status">刷新状态</button>
+              </div>
+              <div class="filter-groups">
+                <div class="filter-group" id="filter-type-group" role="group" aria-label="活动类型">
+                  <button type="button" class="filter-pill active" data-filter-type="">全部类型</button>
+                  <button type="button" class="filter-pill" data-filter-type="互动抽奖">互动<span class="filter-suffix">抽奖</span></button>
+                  <button type="button" class="filter-pill" data-filter-type="转发抽奖">转发<span class="filter-suffix">抽奖</span></button>
+                  <button type="button" class="filter-pill" data-filter-type="预约抽奖">预约<span class="filter-suffix">抽奖</span></button>
+                </div>
+                <div class="filter-group" id="filter-status-group" role="group" aria-label="参与状态">
+                  <button type="button" class="filter-pill active" data-filter-status="">全部<span class="filter-suffix">状态</span></button>
+                  <button type="button" class="filter-pill" data-filter-status="未参加">未参加</button>
+                  <button type="button" class="filter-pill" data-filter-status="已参加">已参加</button>
+                  <button type="button" class="filter-pill" data-filter-status="已结束">已结束</button>
+                  <button type="button" class="filter-pill" data-filter-draw="active">进行中</button>
+                </div>
+                <div class="filter-group" id="filter-sort-group" role="group" aria-label="热度排序">
+                  <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="desc">热度 ↓</button>
+                  <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="asc">热度 ↑</button>
+                  <button type="button" class="filter-pill active" data-filter-sort="" data-filter-order="">默认排序</button>
+                </div>
+                <div class="filter-group filter-group-emphasis" id="filter-draw-window-group" role="group" aria-label="开奖时间">
+                  <button type="button" class="filter-pill filter-pill-emphasis" data-filter-draw-window="soon">即将开奖</button>
+                </div>
+              </div>
             </div>
             <div class="triple-participate-bar" id="triple-participate-bar" data-tone="blocked">
               <div class="triple-participate-lead">
-                <p class="triple-participate-eyebrow">快捷操作</p>
                 <h3 class="triple-participate-title">三连参与</h3>
-                <p class="triple-participate-desc" id="triple-participate-desc">并行参与当前列表最前面的 3 个未参加活动（预约抽奖：关注 + 预约，互动/转发走对应步骤）</p>
+                <p class="triple-participate-desc" id="triple-participate-desc">正在读取可参与活动…</p>
               </div>
               <div class="triple-participate-targets" id="triple-participate-targets" aria-live="polite"></div>
               <button
@@ -572,31 +639,6 @@
               >
                 <span class="triple-participate-btn-label" id="triple-participate-btn-label">三连参与</span>
               </button>
-            </div>
-            <div class="filters activities-filters">
-              <input type="search" id="filter-q" class="input filter-search" placeholder="搜索奖品名称…" aria-label="搜索活动" />
-              <div class="filter-groups">
-              <div class="filter-group" id="filter-type-group" role="group" aria-label="活动类型">
-                <button type="button" class="filter-pill active" data-filter-type="">全部类型</button>
-                <button type="button" class="filter-pill" data-filter-type="互动抽奖">互动抽奖</button>
-                <button type="button" class="filter-pill" data-filter-type="转发抽奖">转发抽奖</button>
-                <button type="button" class="filter-pill" data-filter-type="预约抽奖">预约抽奖</button>
-              </div>
-              <div class="filter-group" id="filter-status-group" role="group" aria-label="参与状态">
-                <button type="button" class="filter-pill active" data-filter-status="">全部状态</button>
-                <button type="button" class="filter-pill" data-filter-status="未参加">未参加</button>
-                <button type="button" class="filter-pill" data-filter-status="已参加">已参加</button>
-                <button type="button" class="filter-pill" data-filter-status="已结束">已结束</button>
-              </div>
-              <div class="filter-group" id="filter-sort-group" role="group" aria-label="热度排序">
-                <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="desc">热度 ↓</button>
-                <button type="button" class="filter-pill" data-filter-sort="heat" data-filter-order="asc">热度 ↑</button>
-                <button type="button" class="filter-pill active" data-filter-sort="" data-filter-order="">默认排序</button>
-              </div>
-              <div class="filter-group filter-group-emphasis" id="filter-draw-window-group" role="group" aria-label="开奖时间">
-                <button type="button" class="filter-pill filter-pill-emphasis" data-filter-draw-window="soon">即将开奖</button>
-              </div>
-              </div>
             </div>
             <p class="filter-summary" id="filter-result-summary" aria-live="polite" hidden></p>
             <p class="filter-hint" id="filter-draw-window-hint" hidden>仅筛选你已参加、且 3 天内即将开奖的活动</p>

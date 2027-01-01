@@ -32,7 +32,7 @@ export function parseApiErrorPayload(
 
 let lastAuthExpiredAt = 0;
 
-/** 401/403：广播登录失效事件（去抖 5s），由 account 层刷新登录态。 */
+/** 只响应账号认证错误。LLM 未配置和本机访问限制不代表登录失效。 */
 function notifyAuthExpired(status: number): void {
   const now = Date.now();
   if (now - lastAuthExpiredAt < 5000) return;
@@ -62,7 +62,7 @@ export async function fetchJSON<T = unknown>(
       error.code = code;
       error.httpStatus = response.status;
       error.detail = detail;
-      if (response.status === 401 || response.status === 403) {
+      if (url !== "/api/account" && (code === "AUTH_REQUIRED" || (response.status === 401 && !code))) {
         notifyAuthExpired(response.status);
       }
       throw error;

@@ -22,6 +22,8 @@ class ErrorCode(StrEnum):
     VALIDATION_ERROR = "VALIDATION_ERROR"
     UNSUPPORTED_ACTION = "UNSUPPORTED_ACTION"
     AUTH_REQUIRED = "AUTH_REQUIRED"
+    ACCOUNT_UNVERIFIED = "ACCOUNT_UNVERIFIED"
+    ACCOUNT_CHANGED = "ACCOUNT_CHANGED"
     LLM_NOT_READY = "LLM_NOT_READY"
     NOT_FOUND = "NOT_FOUND"
     JOB_BUSY = "JOB_BUSY"
@@ -34,6 +36,8 @@ ERROR_HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.VALIDATION_ERROR: 400,
     ErrorCode.UNSUPPORTED_ACTION: 400,
     ErrorCode.AUTH_REQUIRED: 401,
+    ErrorCode.ACCOUNT_UNVERIFIED: 503,
+    ErrorCode.ACCOUNT_CHANGED: 409,
     ErrorCode.LLM_NOT_READY: 401,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.JOB_BUSY: 409,
@@ -102,8 +106,19 @@ def error_response(
 
 
 def require_login(account: dict[str, Any], *, message: str = "请先扫码登录后再执行此操作") -> None:
+    if account.get("network_error"):
+        raise AppError(ErrorCode.ACCOUNT_UNVERIFIED, "暂时无法核实账号，请在网络恢复后刷新账号")
     if not account.get("logged_in"):
         raise AppError(ErrorCode.AUTH_REQUIRED, message)
+
+
+def require_matching_uid(account: dict[str, Any], effective_uid: int | None, expected_uid: str | None) -> int:
+    if not effective_uid:
+        raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
+    # 页面和前置校验只能限制执行身份，不能替服务端选择账号。
+    if any(v is not None and str(v) != str(effective_uid) for v in (expected_uid, account.get("mid"))):
+        raise AppError(ErrorCode.ACCOUNT_CHANGED, "当前账号已切换，操作未执行。请刷新账号并核对后再操作。")
+    return effective_uid
 
 
 def require_llm_ready(

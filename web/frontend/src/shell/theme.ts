@@ -59,19 +59,24 @@ export function initSystemPreferences() {
     sidebarMobileMq.addListener(syncSidebarViewport);
   }
   jobResultClose?.addEventListener("click", () => hideParticipationResult());
-  jobResultBanner?.addEventListener("mouseenter", () => {
+  const pauseDismiss = () => {
     if (!jobResultBanner || jobResultBanner.hidden || jobResultBanner.classList.contains("is-hiding")) return;
     if (state.jobResultTimer) {
       window.clearTimeout(state.jobResultTimer);
       state.jobResultTimer = null;
     }
     if (jobResultProgress) jobResultProgress.style.animationPlayState = "paused";
-  });
-  jobResultBanner?.addEventListener("mouseleave", () => {
+  };
+  const resumeDismiss = () => {
     if (!jobResultBanner || jobResultBanner.hidden || jobResultBanner.classList.contains("is-hiding")) return;
+    if (jobResultBanner.matches(":hover, :focus-within")) return;
     if (jobResultProgress) jobResultProgress.style.animationPlayState = "running";
     scheduleParticipationResultDismiss(JOB_RESULT_HOVER_DISMISS_MS);
-  });
+  };
+  jobResultBanner?.addEventListener("mouseenter", pauseDismiss);
+  jobResultBanner?.addEventListener("focusin", pauseDismiss);
+  jobResultBanner?.addEventListener("mouseleave", resumeDismiss);
+  jobResultBanner?.addEventListener("focusout", () => queueMicrotask(resumeDismiss));
 }
 
 export const SIDEBAR_ANIM_MS = 400;

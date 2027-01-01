@@ -52,6 +52,43 @@ def test_participate_step_budget() -> None:
         assert participate_step_budget("", dynamic_id=_id(9)) == 2
 
 
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+def test_failed_job_retains_real_steps_and_unknown_writes(isolated_home, action):
+    from src.account_context import AccountContext
+    from src.job_store import get_job
+    from web.job_runner import JobRunner
+
+    did = _id(99)
+    steps = _interact_actions(comment_ok=False)
+    steps[3]["extra"] = {"created_dynamic_id": _id(888)}
+    steps[4].update(detail="写入结果未知，未自动重发", extra={"outcome_unknown": True})
+    payload = {"dynamic_id": did, "status": "failed", "lottery_type": "互动抽奖",
+               "message": steps[4]["detail"], "actions": steps}
+    runner = JobRunner()
+    ctx = AccountContext(uid=42, cookie="", csrf="")
+    with (
+        patch("web.job_runner.resolve_effective_uid", return_value=42),
+        patch("web.job_runner.capture_current_account_context", return_value=ctx),
+        patch("web.actions.pick_triple_participate_targets", return_value=[_row(did, can_participate=True)]),
+        patch("web.actions.ensure_activity_participatable"),
+        patch("web.actions.lookup_lottery_type", return_value="互动抽奖"),
+        patch("web.actions.resolve_participate_lottery_type", return_value="互动抽奖"),
+        patch("web.actions._execute_participate", return_value=payload),
+        patch("web.actions.BilibiliClient"),
+        patch("web.actions.mark_enriched_joined") as joined,
+    ):
+        job_id = runner.try_start(action, {"dynamic_id": did}, account_uid="42")
+        assert job_id
+        job = runner.wait_until_terminal(job_id, timeout_sec=5, initial_delay_sec=0, poll_interval_sec=0.05)
+    joined.assert_not_called()
+    assert job.state == "error" and get_job(job_id)["error_kind"] == "business_partial"
+    assert job.result["outcome_unknown"] and "结果未知" in job.message
+    summary = job.result if action == "participate" else job.result["completed"][0]
+    assert summary["status"] == "failed"
+    assert summary["actions"][3]["ok"] is True
+    assert summary["actions"][4]["extra"]["outcome_unknown"] is True
+
+
 def test_build_triple_progress_plan_mixed_types() -> None:
     targets = [
         _row(_id(1), can_participate=True, lottery_type="预约抽奖"),
@@ -177,7 +214,22 @@ def test_summarize_triple_participate_targets() -> None:
     assert summary["items"][0]["dynamic_id"] == _id(1)
 
 
-def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("current", [[], [101], [101, 103], [101, 102, 103]])
+def test_changed_triple_candidates_do_not_start_any_external_actions(current):
+    targets = [_row(_id(n), can_participate=True) for n in current]
+    with (
+        patch("web.actions.pick_triple_participate_targets", return_value=targets),
+        patch("web.actions.build_triple_progress_plan", side_effect=AssertionError("应在执行前停止")),
+        patch("web.actions.BilibiliClient") as client,
+    ):
+        result = run_action("participate_triple", {"expected_dynamic_ids": [_id(101), _id(102)]})
+    client.assert_not_called()
+    assert result["ok"] is False and result["result"]["skipped"]
+    assert "候选活动已变化" in result["message"]
+
+
+@pytest.mark.parametrize("params", [{}, {"expected_dynamic_ids": [_id(101), _id(102)]}])
+def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatch, params) -> None:
     targets = [_row(_id(101), can_participate=True), _row(_id(102), can_participate=True)]
     calls: list[str] = []
     client_instances: list[object] = []
@@ -220,7 +272,7 @@ def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatc
         patch("web.actions.refresh_local_activity_statuses"),
         patch("web.actions.BilibiliClient", FakeClient),
     ):
-        payload = run_action("participate_triple", {}, on_progress=on_progress)
+        payload = run_action("participate_triple", params, on_progress=on_progress)
 
     assert set(calls) == {_id(101), _id(102)}
     assert len(calls) == 2
@@ -228,6 +280,41 @@ def test_run_action_participate_triple_concurrent(monkeypatch: pytest.MonkeyPatc
     assert payload["ok"] is True
     assert payload["result"]["joined"] == 2
     assert len(payload["result"]["items"]) == 2
+
+
+def test_triple_workers_share_bound_enhance_snapshot_then_release_it(isolated_home):
+    from src.account_context import AccountContext
+    from src.config_files import save_config_json
+    from src.participate_enhance import load_participate_enhance
+
+    ctx = AccountContext(uid=202, cookie="", csrf="")
+    name = "participate_enhance.json"
+    save_config_json(name, {"topic": "shared"})
+    save_config_json(name, {"topic": "B", "shuffle_targets": False}, 202)
+    observed = []
+    targets = [_row(_id(i), can_participate=True) for i in (101, 102)]
+
+    def pick(*args, **kwargs):
+        save_config_json(name, {"topic": "next"}, 202)
+        return targets
+
+    def execute(dynamic_id, *args, **kwargs):
+        observed.append((kwargs["account_context"].uid, load_participate_enhance()["topic"]))
+        return {"dynamic_id": dynamic_id, "status": "joined", "actions": _interact_actions(),
+                "lottery_type": "互动抽奖", "message": "完成"}
+
+    with (
+        patch("web.actions.pick_triple_participate_targets", side_effect=pick),
+        patch("web.actions.resolve_participate_lottery_type", return_value="互动抽奖"),
+        patch("web.actions.ensure_activity_participatable"),
+        patch("web.actions._execute_participate", side_effect=execute),
+        patch("web.actions.BilibiliClient"),
+    ):
+        assert run_action("participate_triple", {}, account_context=ctx)["ok"]
+        assert observed == [(202, "B")] * 2
+        assert load_participate_enhance()["topic"] == "shared"
+        assert run_action("participate_triple", {}, account_context=ctx)["ok"]
+        assert observed[2:] == [(202, "next")] * 2
 
 
 def test_run_action_participate_triple_fail_fast_stops_other_targets() -> None:

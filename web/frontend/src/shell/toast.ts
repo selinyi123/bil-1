@@ -9,6 +9,7 @@ export const TOAST_META = {
   success: { title: "执行成功", icon: "✓" },
   error: { title: "执行失败", icon: "!" },
   info: { title: "提示", icon: "i" },
+  warning: { title: "请留意", icon: "⚠" },
   running: { title: "执行中", icon: "…" },
 };
 
@@ -60,6 +61,11 @@ export function showToast(message: string, type = "info", detail = "", actions: 
       action?.onClick?.();
     });
   });
+  if (type === "success" && !actions.length) {
+    toastStack.querySelectorAll(".toast-success").forEach(previous => {
+      if (!previous.querySelector(".toast-action-btn, .toast-detail")) previous.remove();
+    });
+  }
   toastStack.appendChild(toast);
   window.setTimeout(() => {
     toast.classList.add("toast-hide");

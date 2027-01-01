@@ -11,11 +11,11 @@
 - [ ] 若 logged_in 且用户未要求重登：说明现状并结束
 - [ ] account_login → 展示 PNG
 - [ ] 提示：用哔哩哔哩 App 扫码确认
-- [ ] 循环 job_get（每次单独调用）
+- [ ] 循环 job_get(job_id=本次登录的 job.id)，每次单独调用
       - success → 跳出
       - error / cancelled / interrupted → 报告 message，询问是否重试
-      - running + qr 刷新 → account_login_qrcode → 展示新图 → 继续
-- [ ] 用户说取消 → account_login_cancel → 结束
+      - running + qr 刷新 → account_login_qrcode(job_id=原编号) → 展示新图 → 继续
+- [ ] 用户说取消 → account_login_cancel(job_id=原编号) → 结束
 - [ ] account_get 确认 uname
 ```
 

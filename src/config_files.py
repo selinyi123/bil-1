@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from src.app_paths import config_dir
+from src.secrets_inventory import is_redact_secret_key
 
 ALLOWED_NAMES = frozenset({"participate_enhance.json", "notify.json"})
 
@@ -71,42 +72,57 @@ SENSITIVE_FIELDS = frozenset(
 _SECRET_PLACEHOLDER = "****"
 
 
-def config_json_path(name: str) -> Path:
+def _is_config_secret(key: str) -> bool:
+    # 通知服务的 URL 也可能在路径、查询参数或用户名中携带凭据。
+    key = key.strip().lower()
+    return key == "url" or key in SENSITIVE_FIELDS or is_redact_secret_key(key)
+
+
+def config_json_path(name: str, account_uid: int | None = None) -> Path:
     if name not in ALLOWED_NAMES:
         raise ValueError(f"不允许的配置文件: {name}")
+    if account_uid is not None:
+        if type(account_uid) is not int or account_uid <= 0:
+            raise ValueError("账号编号无效")
+        return config_dir() / "accounts" / f"{account_uid}.{name}"
     return config_dir() / name
+
+
+def read_config_file(name: str, account_uid: int | None = None) -> dict[str, Any] | None:
+    """只有文件缺失才能继承共享设置。损坏或不可读时不可覆盖，也不能换渠道。"""
+    path = config_json_path(name, account_uid)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        raise ValueError(f"无法读取 {path.name}，请检查文件权限和 JSON 格式") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} 必须是 JSON 对象")
+    return data
 
 
 def load_config_json(name: str) -> dict[str, Any]:
     """读取配置文件；不存在返回空 dict，损坏返回空 dict。"""
-    path = config_json_path(name)
-    if not path.exists():
-        return {}
+    config_json_path(name)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError):
+        return read_config_file(name) or {}
+    except ValueError:
         return {}
-    return data if isinstance(data, dict) else {}
 
 
-def save_config_json(name: str, data: dict[str, Any]) -> None:
+def save_config_json(name: str, data: dict[str, Any], account_uid: int | None = None) -> None:
     """原子写配置文件（仅接受 dict，含默认值合并后的完整结构）。
 
-    notify.json 含凭据，走 write_text_secret（写后权限硬化）。
+    notify.json 含凭据，走 write_text_secret（先验证权限，再写入）。
     """
     if not isinstance(data, dict):
         raise ValueError("配置内容必须是 JSON 对象")
-    path = config_json_path(name)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    content = json.dumps(data, ensure_ascii=False, indent=2)
-    if name == "notify.json":
-        from src.secure_files import write_text_secret
+    from src.secure_files import write_text_secret
 
-        write_text_secret(path, content, encoding="utf-8")
-        return
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(content, encoding="utf-8")
-    tmp_path.replace(path)
+    path = config_json_path(name, account_uid)
+    content = json.dumps(data, ensure_ascii=False, indent=2)
+    write_text_secret(path, content)
 
 
 def sanitize_config_secrets(data: dict[str, Any]) -> dict[str, Any]:
@@ -119,7 +135,7 @@ def _sanitize_value(value: Any) -> Any:
         return {
             key: (
                 _SECRET_PLACEHOLDER
-                if key in SENSITIVE_FIELDS and item not in ("", None)
+                if _is_config_secret(key) and item not in ("", None)
                 else _sanitize_value(item)
             )
             for key, item in value.items()
@@ -139,16 +155,18 @@ def restore_config_secrets(saved: dict[str, Any], incoming: dict[str, Any]) -> d
 
 def _restore_value(saved: Any, incoming: Any) -> Any:
     if isinstance(incoming, dict):
-        return {
-            key: (
-                (saved or {}).get(key)
-                if key in SENSITIVE_FIELDS
-                and value == _SECRET_PLACEHOLDER
-                and isinstance((saved or {}).get(key), str)
-                else _restore_value((saved or {}).get(key), value)
-            )
-            for key, value in incoming.items()
-        }
+        if not isinstance(saved, dict):
+            saved = {}
+        result = {}
+        for key, value in incoming.items():
+            previous = saved.get(key)
+            if _is_config_secret(key) and value == _SECRET_PLACEHOLDER:
+                if previous in ("", None, _SECRET_PLACEHOLDER):
+                    raise ValueError("当前配置中没有可保留的对应凭据，请重新填写或留空")
+                result[key] = previous
+            else:
+                result[key] = _restore_value(previous, value)
+        return result
     if isinstance(incoming, list):
         saved_items = saved if isinstance(saved, list) else []
         return [

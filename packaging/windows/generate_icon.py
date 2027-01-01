@@ -20,17 +20,17 @@ def _load_raster_icon():
     return module.raster_icon
 
 
-def main() -> None:
+def main(output: Path = OUT_PATH) -> None:
     raster_icon = _load_raster_icon()
     sizes = [16, 24, 32, 48, 64, 128, 256]
     images = [raster_icon(size) for size in sizes]
-    images[0].save(
-        OUT_PATH,
+    # Pillow 会忽略大于主图尺寸的帧。
+    images[-1].save(
+        output,
         format="ICO",
         sizes=[(size, size) for size in sizes],
-        append_images=images[1:],
+        append_images=images[:-1],
     )
-    print(f"已生成: {OUT_PATH}")
 
 
 if __name__ == "__main__":

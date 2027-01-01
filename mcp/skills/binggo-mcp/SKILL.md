@@ -103,9 +103,9 @@ metadata:
 - [ ] 1. account_get（已登录且用户未要求重登 → 停止并说明）
 - [ ] 2. account_login → 得到 PNG → **立刻在对话中展示图片**
 - [ ] 3. 请用户用哔哩哔哩 App 扫码并确认
-- [ ] 4. 串行 job_get，直到 state ∈ {success, error, cancelled, interrupted}
-- [ ] 5. 若 qrcode_refreshed_at 变化 → account_login_qrcode → 再展示新图
-- [ ] 6. 用户放弃 → account_login_cancel（仅此）
+- [ ] 4. 记下返回的 job.id，用同一 job_id 串行调用 job_get，直到 state ∈ {success, error, cancelled, interrupted}
+- [ ] 5. 若 qrcode_refreshed_at 变化 → account_login_qrcode(job_id=原编号) → 再展示新图
+- [ ] 6. 用户放弃 → account_login_cancel(job_id=原编号)
 - [ ] 7. success 后 account_get 确认昵称
 ```
 

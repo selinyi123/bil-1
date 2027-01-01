@@ -1,9 +1,11 @@
 import type { AppState } from "./types";
 
+export const initialFilters = { q: "", type: "", status: "", draw: "", drawWindow: "", sort: "", order: "" };
+
 export const state: AppState = {
   page: 1,
   pageSize: 20,
-  filters: { q: "", type: "", status: "", draw: "", drawWindow: "", sort: "", order: "" },
+  filters: { ...initialFilters },
   polling: null,
   logDockOpen: false,
   autoDockOpen: false,
@@ -23,7 +25,6 @@ export const state: AppState = {
   activeJobKey: "",
   jobResultTimer: null,
   watchUsers: null,
-  lastJobAttempt: null,
   onboardingCelebrating: false,
   statValues: {},
   currentJob: null,

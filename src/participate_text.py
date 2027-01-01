@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from src.bilibili_client import BilibiliClient
-from src.lottery_actions import REPLY_MAIN_URL, _api_code
+from src.lottery_actions import REPLY_FETCH_PAGES, REPLY_PAGE_SIZE, iter_reply_pages
 from src.lottery_api import fetch_dynamic_detail
 from src.sources.common import opus_link
 from src.user_settings import (
@@ -21,8 +21,6 @@ from src.user_settings import (
 
 ParticipateTextSource = Literal["custom", "random_comment", "custom_fallback"]
 
-REPLY_PAGE_SIZE = 20
-REPLY_FETCH_PAGES = 3
 REPLY_SKIP_HEAD = 5
 REPLY_POOL_END_EXCLUSIVE = 65
 
@@ -57,21 +55,6 @@ def _reply_author_mid(reply: object) -> int | None:
         return None
 
 
-def _reply_next_cursor(data: dict) -> int | None:
-    cursor = data.get("cursor") or {}
-    if not isinstance(cursor, dict):
-        return None
-    if cursor.get("is_end"):
-        return None
-    next_raw = cursor.get("next")
-    if next_raw is None:
-        return None
-    try:
-        return int(next_raw)
-    except (TypeError, ValueError):
-        return None
-
-
 def fetch_reply_messages(
     client: BilibiliClient,
     *,
@@ -84,28 +67,10 @@ def fetch_reply_messages(
     blockwords: list[str] | None = None,
 ) -> list[str]:
     messages: list[str] = []
-    next_cursor = 0
     blocked = [str(word) for word in (blockwords or []) if str(word).strip()]
-    for _ in range(max(1, pages)):
-        try:
-            payload = client.request_json(
-                REPLY_MAIN_URL,
-                params={
-                    "oid": rid,
-                    "type": comment_type,
-                    "mode": 3,
-                    "next": next_cursor,
-                    "ps": page_size,
-                },
-                referer=referer,
-            )
-        except RuntimeError:
-            break
-        if _api_code(payload) != 0:
-            break
-        data = payload.get("data") or {}
-        if not isinstance(data, dict):
-            break
+    for data in iter_reply_pages(
+        client, rid=rid, comment_type=comment_type, referer=referer, pages=pages, page_size=page_size,
+    ):
         replies = data.get("replies") or []
         if isinstance(replies, list):
             for reply in replies:
@@ -115,10 +80,6 @@ def fetch_reply_messages(
                 if blocked and any(word in message for word in blocked):
                     continue
                 messages.append(message)
-        next_cursor_value = _reply_next_cursor(data)
-        if next_cursor_value is None:
-            break
-        next_cursor = next_cursor_value
     return messages
 
 

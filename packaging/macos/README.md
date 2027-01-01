@@ -48,7 +48,7 @@ v1 不做 Developer ID + Notarization。若提示「无法验证开发者」：�
 
 ## 开发者本地构建
 
-需要 **Apple Silicon Mac**（或 CI `macos-14`）、Python 3.12+、Node 20+：
+需要 **Apple Silicon Mac**（或 CI `macos-15`）、Python 3.12、Node 24：
 
 ```bash
 python packaging/macos/build.py
@@ -64,7 +64,7 @@ python packaging/macos/build.py
 
 ## GitHub 自动发布
 
-推送 Release 时，`.github/workflows/release-macos.yml` 在 `macos-14` 上构建并上传 **dmg + zip**。
+发布时若还缺少安装盘或便携包，`.github/workflows/release-macos.yml` 会在 `macos-15` 上构建并验证两份应用，只上传缺少的文件。
 
 也可在 Actions 页手动 **Run workflow**，再把产物挂到指定 Release。
 
@@ -80,4 +80,4 @@ python packaging/macos/build.py
 - 入口：`binggo_launcher.py` → PyInstaller → `Binggo.app`
 - DMG：`hdiutil` 打包（含 Applications 符号链接）
 - 控制台：`127.0.0.1:8181`，无终端窗口（日志进文件）
-- 密钥与预填种子不打进包（仅 *.example + sources.yaml；活动由用户自行「更新此源」拉取）
+- 密钥与预填种子不打进包（仅 *.example；活动由用户自行「更新此源」拉取）

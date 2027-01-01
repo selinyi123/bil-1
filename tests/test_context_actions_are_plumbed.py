@@ -22,6 +22,7 @@ TESTS = Path(__file__).resolve().parent
 
 # action → 证明「该 action 的客户端拿到了 account_context」的测试
 PLUMBING_TESTS: dict[str, tuple[str, str]] = {
+    "clear_follows": ("test_cleanup_jobs.py", "test_cleanup_uses_frozen_context_and_consumes_preview_once"),
     "check_prize": ("test_account_rotation.py", "test_check_prize_uses_the_bound_context_client"),
     "participate": ("test_account_rotation.py", "test_participate_uses_bound_context_client"),
     "participate_triple": (

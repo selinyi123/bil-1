@@ -16,14 +16,14 @@ from src.bilibili_auth import resolve_effective_uid
 from src.proxy_config import get_env_proxy_url, get_global_proxy_url
 from src.source_settings import (
     add_ds10_source,
+    get_ds10_payload,
     get_source_settings_payload,
     remove_ds10_source,
     set_ds8_dynamic_ids,
     set_ds9_tags,
 )
-from web.account_service import get_account_profile
-from web.api_errors import AppError, ErrorCode, require_login
-from web.job_runner import runner
+from web.account_service import browser_id, get_account_profile
+from web.api_errors import AppError, ErrorCode, require_login, require_matching_uid
 from web.schemas.product_settings import (
     AccountProxyRequest,
     Ds10SourceRequest,
@@ -34,23 +34,12 @@ from web.schemas.product_settings import (
 router = APIRouter()
 
 
-def _require_local_account() -> int:
+def _require_local_account(expected_uid: str | None = None) -> int:
     account = get_account_profile()
     require_login(account, message="请先扫码登录后再修改账号级设置")
     # 遗留账号收养已挪到 `_bootstrap_user_data()`：这里也被 GET /api/settings/proxy
     # 走到，留着就是 SPEC §8 #14 的例外（GET 不得写库）
-    uid = resolve_effective_uid()
-    if not uid:
-        raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到有效账号身份")
-    return int(uid)
-
-
-def _reject_mutation_while_job_running() -> None:
-    if runner.is_running():
-        raise AppError(
-            ErrorCode.JOB_BUSY,
-            "有任务正在运行，请等待任务结束后再修改数据源或网络设置",
-        )
+    return require_matching_uid(account, resolve_effective_uid(), expected_uid)
 
 
 def _mask_proxy_url(value: str | None) -> str | None:
@@ -105,7 +94,7 @@ def _proxy_payload(uid: int) -> dict:
         source = "none"
     return {
         "ok": True,
-        "uid": uid,
+        "uid": browser_id(uid),
         "editable": accounts_dir_has(uid),
         "effective_source": source,
         "effective_proxy": _mask_proxy_url(effective),
@@ -119,12 +108,14 @@ def _proxy_payload(uid: int) -> dict:
 
 @router.get("/api/source-settings", tags=["data-sources"])
 def api_source_settings() -> dict:
-    return {"ok": True, **get_source_settings_payload()}
+    try:
+        return {"ok": True, **get_source_settings_payload()}
+    except OSError as exc:
+        raise AppError(ErrorCode.INTERNAL, str(exc)) from exc
 
 
 @router.put("/api/source-settings/ds8", tags=["data-sources"])
 def api_update_ds8(request: Ds8SettingsRequest) -> dict:
-    _reject_mutation_while_job_running()
     try:
         values = set_ds8_dynamic_ids(request.dynamic_ids)
     except (ValueError, OSError) as exc:
@@ -135,7 +126,6 @@ def api_update_ds8(request: Ds8SettingsRequest) -> dict:
 
 @router.put("/api/source-settings/ds9", tags=["data-sources"])
 def api_update_ds9(request: Ds9SettingsRequest) -> dict:
-    _reject_mutation_while_job_running()
     try:
         values = set_ds9_tags(request.tags)
     except (ValueError, OSError) as exc:
@@ -146,25 +136,22 @@ def api_update_ds9(request: Ds9SettingsRequest) -> dict:
 
 @router.post("/api/source-settings/ds10", tags=["data-sources"])
 def api_add_ds10(request: Ds10SourceRequest) -> dict:
-    _reject_mutation_while_job_running()
     try:
         entry = add_ds10_source(request.source)
+        return {"ok": True, "entry": entry, "ds10": get_ds10_payload()}
     except (ValueError, OSError) as exc:
         code = ErrorCode.VALIDATION_ERROR if isinstance(exc, ValueError) else ErrorCode.INTERNAL
         raise AppError(code, str(exc) or "添加 DS-10 外部源失败") from exc
-    return {"ok": True, "entry": entry, "ds10": get_source_settings_payload()["ds10"]}
 
 
 @router.delete("/api/source-settings/ds10/{source_id}", tags=["data-sources"])
 def api_remove_ds10(source_id: str) -> dict:
-    _reject_mutation_while_job_running()
     try:
-        removed = remove_ds10_source(source_id)
+        if not remove_ds10_source(source_id):
+            raise AppError(ErrorCode.NOT_FOUND, "DS-10 外部源不存在")
+        return {"ok": True, "ds10": get_ds10_payload()}
     except OSError as exc:
         raise AppError(ErrorCode.INTERNAL, f"删除 DS-10 外部源失败：{exc}") from exc
-    if not removed:
-        raise AppError(ErrorCode.NOT_FOUND, "DS-10 外部源不存在")
-    return {"ok": True, "ds10": get_source_settings_payload()["ds10"]}
 
 
 @router.get("/api/settings/proxy", tags=["settings"])
@@ -175,8 +162,7 @@ def api_get_account_proxy() -> dict:
 
 @router.put("/api/settings/proxy", tags=["settings"])
 def api_update_account_proxy(request: AccountProxyRequest) -> dict:
-    uid = _require_local_account()
-    _reject_mutation_while_job_running()
+    uid = _require_local_account(request.expected_uid)
     if not accounts_dir_has(uid):
         raise AppError(
             ErrorCode.VALIDATION_ERROR,

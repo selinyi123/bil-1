@@ -1,8 +1,51 @@
 from __future__ import annotations
 
-import httpx
+import io
+import re
+import runpy
+from contextlib import redirect_stdout
+from pathlib import Path
 
-from src.update_check import check_for_updates
+import httpx
+from PIL import Image
+
+from src.update_check import GITHUB_API_LATEST, GITHUB_RELEASES_PAGE, GITHUB_REPO, check_for_updates
+
+
+def test_all_distribution_entries_use_the_project_repository():
+    root = Path(__file__).resolve().parents[1]
+    assert GITHUB_REPO == "selinyi123/bil-1"
+    url = f"https://github.com/{GITHUB_REPO}"
+    assert GITHUB_API_LATEST == f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    assert GITHUB_RELEASES_PAGE == f"{url}/releases"
+    page = (root / "web/frontend/index.html").read_text(encoding="utf-8")
+    assert f'href="{url}"' in page and f'id="open-releases" href="{url}/releases"' in page
+    installer = (root / "packaging/windows/installer.iss").read_text(encoding="utf-8")
+    assert f'#define AppURL "{url}"' in installer
+    assert "AppUpdatesURL={#AppURL}/releases" in installer
+    assert "SetupIconFile=binggo.ico" in installer
+    spec_win = (root / "packaging/windows/binggo.spec").read_text(encoding="utf-8")
+    assert 'Path(SPECPATH).resolve() / "binggo.ico"' in spec_win
+    assert "icon=str(icon_path)," in spec_win
+    assert "taskkill" not in installer.lower() and "CloseApplications=force" not in installer
+    for os_name in ("windows", "macos"):
+        spec = (root / f"packaging/{os_name}/binggo.spec").read_text(encoding="utf-8")
+        configs = re.findall(r'root / "config" / "([^"]+)"', spec)
+        assert configs and sorted(configs) == sorted(path.name for path in (root / "config").glob("*.example"))
+    spec_mac = (root / "packaging/macos/binggo.spec").read_text(encoding="utf-8")
+    assert 'Path(SPECPATH).resolve() / "binggo.icns"' in spec_mac
+    assert (root / "packaging/macos/binggo.icns").is_file()
+
+
+def test_windows_icon_includes_small_and_large_sizes(tmp_path):
+    folder = Path(__file__).resolve().parents[1] / "packaging/windows"
+    generate = runpy.run_path(str(folder / "generate_icon.py"))["main"]
+    output = tmp_path / "图标.ico"
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as log, redirect_stdout(log):
+        generate(output)
+    for path in (output, folder / "binggo.ico"):
+        with Image.open(path) as image:
+            assert image.ico.sizes() == {(n, n) for n in (16, 24, 32, 48, 64, 128, 256)}
 
 
 class _FakeResp:
@@ -37,14 +80,15 @@ class _FakeClient:
 
 
 def test_check_update_available(monkeypatch) -> None:
+    download = f"{GITHUB_RELEASES_PAGE}/download/v4.0.3/Binggo-Setup-win64.exe"
     payload = {
         "tag_name": "v4.0.3",
-        "html_url": "https://github.com/luovicter-collab/bilibinggo/releases/tag/v4.0.3",
+        "html_url": f"{GITHUB_RELEASES_PAGE}/tag/v4.0.3",
         "body": "notes",
         "assets": [
             {
                 "name": "Binggo-Setup-win64.exe",
-                "browser_download_url": "https://example.com/setup.exe",
+                "browser_download_url": download,
             }
         ],
     }
@@ -57,7 +101,8 @@ def test_check_update_available(monkeypatch) -> None:
     assert result.ok is True
     assert result.update_available is True
     assert result.latest == "4.0.3"
-    assert result.download_url == "https://example.com/setup.exe"
+    assert result.release_url == f"{GITHUB_RELEASES_PAGE}/tag/v4.0.3"
+    assert result.download_url == download
     assert "4.0.3" in result.message
 
 
@@ -66,7 +111,7 @@ def test_check_already_latest(monkeypatch) -> None:
         "tag_name": "v4.0.2",
         "html_url": "https://github.com/example/releases/tag/v4.0.2",
         "body": "",
-        "assets": [],
+        "assets": [{"name": "Binggo-macos-arm64.dmg", "browser_download_url": "https://example.org/fake.dmg"}],
     }
     monkeypatch.setattr("src.update_check.get_version", lambda: "4.0.2")
     monkeypatch.setattr(
@@ -76,6 +121,8 @@ def test_check_already_latest(monkeypatch) -> None:
     result = check_for_updates(platform="macos")
     assert result.ok is True
     assert result.update_available is False
+    assert result.release_url == GITHUB_RELEASES_PAGE
+    assert result.download_url is None
     assert "最新" in result.message
     assert "dmg" in (result.hint or "").lower() or "macOS-arm64" in (result.hint or "")
 

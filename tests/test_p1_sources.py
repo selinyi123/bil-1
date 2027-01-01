@@ -347,21 +347,15 @@ def test_ds10_http_etag_conditional_requests(isolated_home, tmp_path, monkeypatc
     }
     state["current"] = state["v1"]
 
-    class _Resp:
-        def __init__(self, status_code: int, text: str, headers: dict | None = None) -> None:
-            self.status_code = status_code
-            self.text = text
-            self.headers = headers or {}
-
-    def fake_get(url, timeout, follow_redirects, proxy, headers=None):
+    def fake_get(url, headers):
         state["headers_seen"].append(dict(headers or {}))
         # 真实服务器语义：ETag 随内容变化；条件头命中当前 ETag 才回 304
         current_etag = '"etag-v1"' if state["current"] == state["v1"] else '"etag-v2"'
         if headers and headers.get("If-None-Match") == current_etag:
-            return _Resp(304, "")
-        return _Resp(200, state["current"], {"ETag": current_etag})
+            return _httpx.Response(304)
+        return _httpx.Response(200, text=state["current"], headers={"ETag": current_etag})
 
-    monkeypatch.setattr(_httpx, "get", fake_get)
+    monkeypatch.setattr("src.sources.ds10_api._get_public", fake_get)
 
     r1 = check_update()
     assert r1.updated is True
@@ -413,19 +407,13 @@ def test_ds10_etag_rotation_advances_fingerprint(isolated_home, tmp_path, monkey
     body = json.dumps({"dynamic_ids": [VALID_ID]})
     state = {"etag": '"etag-v1"', "headers_seen": []}
 
-    class _Resp:
-        def __init__(self, status_code: int, text: str, headers: dict) -> None:
-            self.status_code = status_code
-            self.text = text
-            self.headers = headers
-
-    def fake_get(url, timeout, follow_redirects, proxy, headers=None):
+    def fake_get(url, headers):
         state["headers_seen"].append(dict(headers or {}))
         if headers and headers.get("If-None-Match") == state["etag"]:
-            return _Resp(304, "", {})
-        return _Resp(200, body, {"ETag": state["etag"]})
+            return _httpx.Response(304)
+        return _httpx.Response(200, text=body, headers={"ETag": state["etag"]})
 
-    monkeypatch.setattr(_httpx, "get", fake_get)
+    monkeypatch.setattr("src.sources.ds10_api._get_public", fake_get)
 
     r1 = check_update()
     assert r1.updated is True
@@ -527,10 +515,10 @@ def test_ds10_single_source_transport_error_does_not_abort(
     _write_ds10_conf(tmp_path, "https://bad.example/feed.json", f"file://{src_b.as_posix()}")
     monkeypatch.setattr("src.sources.ds10_api.CONFIG_FILE", tmp_path / "api_sources.txt")
 
-    def fake_get(url, timeout, follow_redirects, proxy, headers=None):
+    def fake_get(url, headers):
         raise _httpx.ConnectError("connection refused")
 
-    monkeypatch.setattr(_httpx, "get", fake_get)
+    monkeypatch.setattr("src.sources.ds10_api._get_public", fake_get)
 
     result = check_update()
     assert result.updated is True
@@ -546,10 +534,10 @@ def test_ds10_all_sources_transport_error_raises(isolated_home, tmp_path, monkey
     _write_ds10_conf(tmp_path, "https://bad.example/feed.json")
     monkeypatch.setattr("src.sources.ds10_api.CONFIG_FILE", tmp_path / "api_sources.txt")
 
-    def fake_get(url, timeout, follow_redirects, proxy, headers=None):
+    def fake_get(url, headers):
         raise _httpx.ConnectError("connection refused")
 
-    monkeypatch.setattr(_httpx, "get", fake_get)
+    monkeypatch.setattr("src.sources.ds10_api._get_public", fake_get)
 
     with pytest.raises(RuntimeError, match="全部外部源失败"):
         check_update()

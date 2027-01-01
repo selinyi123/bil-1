@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from src.activity_status import resolve_activity_status
-from src.activity_store import derive_payload_for_read, get_activity, load_payload
+from src.activity_store import get_activity, iter_activity_rows
 from src.db.snapshots import load_ds_check_dict, load_watch_sync_dict
 from src.draw_reminder import matches_draw_window_filter
 from src.lottery_classifier import PARTICIPATABLE_TYPES, is_charging_lottery_activity
@@ -66,10 +66,6 @@ def _load_source_snapshot(source_id: str) -> dict:
     return load_ds_check_dict(source_id) or {}
 
 
-def _activity_title(item: dict) -> str:
-    return _prize_summary(item) or str(item.get("dynamic_id") or "未知活动")
-
-
 def _load_participation_actions(viewer_uid: str | None = None) -> dict[str, dict]:
     latest: dict[str, dict] = {}
     for entry in load_action_entries_for_uid(viewer_uid):
@@ -83,11 +79,14 @@ def _load_participation_actions(viewer_uid: str | None = None) -> dict[str, dict
 
 def _prize_summary(item: dict) -> str:
     prizes = item.get("prizes") or []
-    if not prizes:
+    if not isinstance(prizes, list) or not prizes:
         return ""
     first = prizes[0] if isinstance(prizes[0], dict) else {}
     description = str(first.get("description") or "").strip()
-    count = int(first.get("winner_count") or 0)
+    try:
+        count = max(0, int(first.get("winner_count") or 0))
+    except (TypeError, ValueError, OverflowError):
+        count = 0
     if description and count:
         return f"{description} ×{count}"
     return description or (f"×{count}" if count else "")
@@ -192,28 +191,31 @@ def _sort_key(item: dict, *, sort: str, order: str) -> tuple:
 def _normalize_activity(
     item: dict,
     action_map: dict[str, dict],
-    participation: ParticipationRecord | None,
-    *,
-    viewer_uid: str | None = None,
+    activity_status: str,
+    can_participate: bool,
 ) -> dict[str, Any]:
     dynamic_id = str(item.get("dynamic_id") or "")
     last_action = action_map.get(dynamic_id)
-    activity_status = _resolve_activity_status(item, participation, viewer_uid=viewer_uid)
-    can_participate = _can_participate(item, activity_status)
-    repost_count = int(item.get("repost_count") or 0)
     repost_fetched = bool(item.get("repost_fetched"))
+    try:
+        repost_count = int(item.get("repost_count"))
+    except (TypeError, ValueError, OverflowError):
+        repost_count = -1
+    if repost_count < 0:
+        repost_count, repost_fetched = 0, False
     heat_missing = not repost_fetched or (
         repost_count == 0 and not item.get("repost_zero_confirmed")
     )
+    prize = _prize_summary(item)
     return {
         "dynamic_id": dynamic_id,
         "source_url": str(item.get("source_url") or ""),
-        "activity_title": _activity_title(item),
+        "activity_title": prize or str(item.get("activity_title") or item.get("prize") or dynamic_id or "未知活动"),
         "lottery_type": str(item.get("lottery_type") or ""),
         "activity_status": activity_status,
         "draw_tag": str(item.get("draw_tag") or ""),
         "draw_status": str(item.get("draw_status") or ""),
-        "prize": _prize_summary(item),
+        "prize": prize or str(item.get("prize") or ""),
         "repost_count": repost_count,
         "repost_fetched": repost_fetched,
         "heat_missing": heat_missing,
@@ -233,43 +235,24 @@ def _normalize_activity(
     }
 
 
-def _participatable_stored(item: dict) -> bool:
-    return (
-        isinstance(item, dict)
-        and not item.get("skipped")
-        and not is_charging_lottery_activity(item)
-    )
-
-
-def _load_activities_payload() -> dict:
-    """纯读活动库；过期活动在响应里派生为已结束，**不写库**（SPEC §8 不变量 #14）。
-
-    此前这里会 seed 空库并 UPDATE 过期活动，于是 GET 产生写副作用，且这些写入
-    不受写者锁仲裁。空库 seed 已由启动时的 `ensure_user_dirs()` 覆盖。
-    """
-    return derive_payload_for_read(load_payload())
-
-
 def get_summary() -> dict[str, Any]:
-    enriched = _load_activities_payload()
     viewer_uid = participation_uid()
     participations = load_participations_for_uid(viewer_uid)
-    activities = [
-        item for item in (enriched.get("activities") or []) if _participatable_stored(item)
-    ]
     status_counts = {"已结束": 0, "已参加": 0, "未参加": 0}
     draw_counts = {"active": 0, "ended": 0}
-    for item in activities:
+    latest = 0
+    for item, updated_at in iter_activity_rows(derive_end=True):
+        latest = max(latest, updated_at)
         dynamic_id = str(item.get("dynamic_id") or "")
         status = _resolve_activity_status(
             item, participations.get(dynamic_id), viewer_uid=viewer_uid
         )
-        if status in status_counts:
-            status_counts[status] += 1
-        if str(item.get("draw_status") or "") == "ended":
-            draw_counts["ended"] += 1
-        else:
-            draw_counts["active"] += 1
+        if not _should_list_activity(item, status, _can_participate(item, status)):
+            continue
+        status_counts[status] += 1
+        draw = str(item.get("draw_status") or "")
+        if draw in draw_counts:
+            draw_counts[draw] += 1
 
     sources: list[dict[str, Any]] = []
     for source_id, _path in DS_OUTPUTS.items():
@@ -293,8 +276,8 @@ def get_summary() -> dict[str, Any]:
         )
     last_pipeline = get_last_pipeline_persisted()
     return {
-        "enriched_at": enriched.get("updated_at") or enriched.get("enriched_at"),
-        "total_count": len(activities),
+        "enriched_at": latest or None,
+        "total_count": sum(status_counts.values()),
         "new_count": last_pipeline["persisted_count"],
         "last_pipeline_sync": last_pipeline,
         "user_status_counts": status_counts,
@@ -350,18 +333,21 @@ def _filtered_activity_rows(
     sort: str | None = None,
     order: str | None = None,
 ) -> list[dict[str, Any]]:
-    enriched = _load_activities_payload()
     # 轮转时执行身份不是活跃身份：候选必须按执行账号的台账筛（SPEC §4.7）。
     viewer_uid = viewer_uid or participation_uid()
     action_map = _load_participation_actions(viewer_uid)
     participations = load_participations_for_uid(viewer_uid)
-    items = [item for item in (enriched.get("activities") or []) if isinstance(item, dict)]
-
     normalized: list[dict[str, Any]] = []
     draw_window_value = (draw_window or "").strip().lower()
     if draw_window_value not in {"", "soon"}:
         draw_window_value = ""
-    for item in items:
+    if draw_window_value:
+        status = None
+    for item, _ in iter_activity_rows(derive_end=True):
+        if lottery_type and str(item.get("lottery_type") or "") != lottery_type:
+            continue
+        if draw and not status and str(item.get("draw_status") or "") != draw:
+            continue
         dynamic_id = str(item.get("dynamic_id") or "")
         participation = participations.get(dynamic_id)
         if draw_window_value and not matches_draw_window_filter(
@@ -369,20 +355,13 @@ def _filtered_activity_rows(
         ):
             continue
         activity_status = _resolve_activity_status(item, participation, viewer_uid=viewer_uid)
+        if status and activity_status != status:
+            continue
         can_participate = _can_participate(item, activity_status)
         if not _should_list_activity(item, activity_status, can_participate):
             continue
-        row = _normalize_activity(item, action_map, participation, viewer_uid=viewer_uid)
-        normalized.append(row)
+        normalized.append(_normalize_activity(item, action_map, activity_status, can_participate))
 
-    if draw_window_value:
-        status = None
-    if status:
-        normalized = [item for item in normalized if item.get("activity_status") == status]
-    if lottery_type:
-        normalized = [item for item in normalized if item.get("lottery_type") == lottery_type]
-    if draw and not status:
-        normalized = [item for item in normalized if item.get("draw_status") == draw]
     if q:
         keyword = q.strip().lower()
         if keyword:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from web.app import app
@@ -92,16 +93,50 @@ def test_settings_includes_participate_text_mode() -> None:
     data = resp.json()
     assert data.get("participate_text_mode") in {"custom", "random_comment"}
     assert data.get("default_participate_fallback_text") == "好运连连！"
+    assert "setup_complete" in data
+
+
+def test_console_can_load_local_settings_without_another_platform_probe(isolated_home):
+    with patch("web.app.get_account_profile", return_value={"logged_in": True}) as profile:
+        data = client.get("/api/settings?include_setup=false").json()
+    profile.assert_not_called()
+    assert "setup_complete" not in data
+    assert "llm" in data and "participate_text" in data
 
 
 def test_save_participate_fallback_text_when_logged_in() -> None:
-    with patch("web.app.get_account_profile", return_value={"logged_in": True}):
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True, "mid": 25}),
+        patch("web.app.resolve_effective_uid", return_value=25),
+    ):
         resp = client.put(
             "/api/settings/participate-text",
             json={"participate_fallback_text": "好运连连！"},
         )
     assert resp.status_code == 200
     assert resp.json().get("participate_fallback_text") == "好运连连！"
+
+
+def test_participation_text_is_bound_to_one_account_and_written_in_one_update(isolated_home):
+    from src import user_settings
+
+    fields = {"participate_text_mode": "random_comment", "participate_text": "常用", "participate_fallback_text": "兜底"}
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True, "mid": 42}),
+        patch("web.app.resolve_effective_uid", return_value=42),
+        patch.object(user_settings, "_save_raw_for_uid", wraps=user_settings._save_raw_for_uid) as save,
+    ):
+        changed = client.put("/api/settings/participate-text", json={"expected_uid": "41", **fields})
+        assert changed.status_code == 409
+        save.assert_not_called()
+        response = client.put("/api/settings/participate-text", json={"expected_uid": "42", **fields})
+        assert response.json() == fields
+        save.assert_called_once_with(fields, "42")
+        loaded = client.get("/api/settings?include_setup=false").json()
+        assert loaded["account_uid"] == "42"
+        assert {key: loaded[key] for key in fields} == fields
+    with patch("web.app.resolve_effective_uid", return_value=41):
+        assert client.get("/api/settings?include_setup=false").json()["participate_text"] != "常用"
 
 
 def test_login_qrcode_does_not_crash() -> None:
@@ -172,6 +207,18 @@ def test_enhance_settings_put_rejects_type_error(isolated_home) -> None:
     data = resp.json()
     assert data["error"]["code"] == "VALIDATION_ERROR"
     assert "shuffle_targets" in data["error"]["message"]
+
+
+def test_enhance_settings_keep_exact_at_user_uid(isolated_home) -> None:
+    url = "/api/settings/enhance"
+    uid = "9007199254740993"
+    tags = [{"uid": uid, "name": "甲"}]
+    response = client.put(url, json={"at_users": tags})
+    assert response.status_code == 200 and response.json()["config"]["at_users"] == tags
+    assert client.get(url).json()["config"]["at_users"] == tags
+    for bad in ("0", float(uid)):
+        assert client.put(url, json={"at_users": [{"uid": bad, "name": "乙"}]}).status_code == 400
+    assert client.get(url).json()["config"]["at_users"] == tags
 
 
 def test_enhance_settings_put_rejects_bad_at_users(isolated_home) -> None:
@@ -285,6 +332,28 @@ def test_check_prize_job_requires_login() -> None:
 
 
 # ---------- /api/jobs params 强类型（P2 #26：JobRequest.params 按 action 校验） ----------
+
+
+@pytest.mark.parametrize("action", ["participate", "participate_triple"])
+@pytest.mark.parametrize("legacy", [{"dry_run": True}, {"dry_run": "true"}, {"dryRun": True}])
+def test_participation_never_silently_executes_a_preview(isolated_home, action, legacy):
+    from web.actions import run_action
+    from web.api_errors import AppError
+
+    params = {"dynamic_id": "123456789012345678", **legacy}
+    with (
+        patch("web.app.get_account_profile", return_value={"logged_in": True}),
+        patch("web.api_errors.is_llm_ready", return_value=True),
+        patch("web.app.resolve_effective_uid", return_value=42),
+        patch("web.app.runner.try_start", return_value=1) as start,
+    ):
+        resp = client.post("/api/jobs", json={"action": action, "params": params})
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert "预演" in resp.json()["error"]["message"]
+    start.assert_not_called()
+    with pytest.raises(AppError, match="预演"):
+        run_action(action, params)
 
 
 def test_clear_follows_rejects_invalid_max_days() -> None:

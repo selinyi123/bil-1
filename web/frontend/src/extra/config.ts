@@ -1,6 +1,6 @@
 export type ConfigRecord = Record<string, unknown>;
 
-function isRecord(value: unknown): value is ConfigRecord {
+export function isRecord(value: unknown): value is ConfigRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -22,7 +22,7 @@ export function mergeConfig(base: ConfigRecord | null | undefined, patch: Config
 }
 
 export interface AtUserInput {
-  uid: number;
+  uid: number | string;
   name: string;
 }
 
@@ -41,10 +41,10 @@ export function parseAtUsers(raw: string): AtUserInput[] {
       throw new Error(`@ 用户第 ${index + 1} 行格式无效，请填写 uid:昵称`);
     }
     const uid = Number(uidText);
-    if (!Number.isSafeInteger(uid) || uid <= 0) {
+    if (!Number.isFinite(uid) || uid <= 0) {
       throw new Error(`@ 用户第 ${index + 1} 行 UID 无效`);
     }
-    users.push({ uid, name });
+    users.push({ uid: Number.isSafeInteger(uid) ? uid : uidText, name });
   });
   return users;
 }

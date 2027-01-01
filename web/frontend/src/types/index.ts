@@ -7,13 +7,16 @@ export interface JobStatus {
   label?: string;
   source?: string;
   account_uid?: string | null;
+  attention?: string;
+  error_kind?: string | null;
   message?: string;
   progress_step?: number;
   progress_total?: number;
   progress_message?: string;
   log?: string;
   result?: Record<string, unknown> | null;
-  finished_at?: string | null;
+  started_at?: number | string | null;
+  finished_at?: number | string | null;
   [key: string]: unknown;
 }
 
@@ -33,8 +36,10 @@ export interface AutoNextSlot {
 
 export interface AutoStatus {
   state?: string;
+  started_at?: string | null;
+  rotate_accounts?: boolean;
   next_slot?: AutoNextSlot | null;
-  server_now?: number | null;
+  server_now?: string | null;
   server_now_unix?: number | null;
   logs?: Array<Record<string, unknown>>;
   pipeline?: unknown;
@@ -75,7 +80,6 @@ export interface AppState {
   activeJobKey: string;
   jobResultTimer: number | null;
   watchUsers: Record<string, unknown> | null;
-  lastJobAttempt: Record<string, unknown> | null;
   onboardingCelebrating: boolean;
   statValues: Record<string, number>;
   currentJob: JobStatus | null;

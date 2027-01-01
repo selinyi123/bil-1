@@ -9,11 +9,11 @@
 
 安装包**未做商业代码签名**；首次运行若被 SmartScreen 拦截，请选择「仍要运行」。
 
-**覆盖安装前**请先完全退出 Binggo（任务管理器结束所有 `Binggo.exe`，含后台 `--serve` 进程），否则可能提示「拒绝访问」无法替换程序。安装程序会自动尝试结束相关进程。
+**覆盖安装前先退出要升级的 Binggo 实例，备份整个用户数据目录。** 安装程序不会强制结束正在运行的进程。
 
 ## 开发者本地构建
 
-需要本机已安装 **Python 3.12+** 与 **Node.js 20+**（`npm`）。安装包 / 便携版用户不需要 Node；Node 仅用于从源码构建前端。可选安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 以生成 Setup。
+需要本机已安装 **Python 3.12+** 与 **Node.js 24**（`npm`）。安装包 / 便携版用户不需要 Node；Node 仅用于从源码构建前端。可选安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 以生成 Setup。
 
 ```powershell
 cd D:\path\to\bilibili_binggo
@@ -44,7 +44,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 
 ## GitHub 自动发布
 
-推送 **Release**（`published`）时，`.github/workflows/release-windows.yml` 会自动构建并上传上述两个文件。
+发布时若还缺少安装包或便携包，`.github/workflows/release-windows.yml` 会构建并验证首次安装、重复安装和便携版，只上传缺少的文件。
 
 也可在 Actions 页手动 **Run workflow** 下载构建产物（不上传 Release）。
 

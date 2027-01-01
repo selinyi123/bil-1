@@ -18,6 +18,7 @@ interface LlmSettings {
 }
 
 interface SettingsData {
+  account_uid?: string | null;
   llm?: LlmSettings;
   setup_complete?: boolean;
   participate_text?: string;
@@ -68,11 +69,23 @@ export function bindLlmApiKeyToggle() {
   });
 }
 
+// 只在这个标签页保留参与文案，不写入浏览器存储。
+const textDrafts = new Map<string, string>();
+let settingsRequest = 0;
+
+export function forgetTextDrafts(uid?: string) {
+  if (!uid) textDrafts.clear();
+  else for (const mode of ["custom", "random_comment"]) textDrafts.delete(`${uid}/${mode}`);
+}
+
 export async function loadSettings() {
-  const settings = await fetchJSON<SettingsData>("/api/settings");
+  const seq = ++settingsRequest;
+  const settings = await fetchJSON<SettingsData>("/api/settings?include_setup=false");
+  if (seq !== settingsRequest) return;
   state.settings = settings;
   renderParticipateSettings(settings);
-  renderLlmSettingsForm(settings);
+  if (!document.querySelector("#save-llm-settings.is-dirty")) renderLlmSettingsForm(settings);
+  if (state.account) renderAccountViews(state.account);
   return settings;
 }
 
@@ -116,15 +129,21 @@ export function updateParticipateTextUI(mode: string) {
 }
 
 export function renderParticipateSettings(settings: SettingsData | null | undefined) {
-  const mode =
-    settings?.participate_text_mode || settings?.default_participate_text_mode || "custom";
+  const uid = settings?.account_uid;
+  const ready = !!uid && uid === String(state.account?.mid) && isLoggedIn();
+  const mode = ready ? settings.participate_text_mode || "custom" : "custom";
+  const key = ready ? `${uid}/${mode}` : "";
   const defaults = getParticipateTextDefaults(settings);
-  const input = document.getElementById("participate-text-input") as HTMLInputElement | null;
+  const input = document.querySelector<HTMLTextAreaElement>("#participate-text-input");
   if (input) {
-    input.value = getParticipateTextForMode(settings, mode);
+    if (input.dataset.draftKey !== key) setInlineFeedback(participateTextFeedback, "", "info");
+    input.dataset.draftKey = key;
+    input.disabled = !ready;
+    input.value = ready ? textDrafts.get(key) ?? getParticipateTextForMode(settings, mode) : "";
     input.placeholder =
       mode === "random_comment" ? defaults.fallback : defaults.custom;
   }
+  document.getElementById("save-participate-text")?.classList.toggle("is-dirty", textDrafts.has(key));
   document.querySelectorAll<HTMLElement>("[data-participate-mode]").forEach((button) => {
     const active = button.dataset.participateMode === mode;
     button.classList.toggle("active", active);
@@ -133,36 +152,30 @@ export function renderParticipateSettings(settings: SettingsData | null | undefi
   updateParticipateTextUI(mode);
 }
 
+async function updateParticipationText(changes: ParticipateTextResult) {
+  const uid = state.settings?.account_uid;
+  if (!uid || uid !== String(state.account?.mid)) throw new Error("请先刷新账号并核对文案");
+  const result = await fetchJSON<ParticipateTextResult>("/api/settings/participate-text", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...changes, expected_uid: uid }),
+  });
+  if (state.settings?.account_uid !== uid || String(state.account?.mid) !== uid) return false;
+  Object.assign(state.settings, result);
+  return true;
+}
+
 export async function saveParticipateTextMode(mode: string) {
   if (!isLoggedIn()) {
     showToast("请先扫码登录", "info", "登录后才能修改参与文案模式");
     return false;
   }
-  const result = await fetchJSON<ParticipateTextResult>("/api/settings/participate-text", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ participate_text_mode: mode }),
-  });
-  if (state.settings) {
-    if (result.participate_text_mode) {
-      state.settings.participate_text_mode = result.participate_text_mode;
-    }
-    if (result.participate_text) {
-      state.settings.participate_text = result.participate_text;
-    }
-    if (result.participate_fallback_text) {
-      state.settings.participate_fallback_text = result.participate_fallback_text;
-    }
-  }
-  renderParticipateSettings(
-    (state.settings || { participate_text_mode: result.participate_text_mode || mode }) as SettingsData
-  );
-  clearSaveDirty(document.getElementById("save-participate-text"));
+  if (!await updateParticipationText({ participate_text_mode: mode })) return false;
+  renderParticipateSettings(state.settings);
   const label = mode === "random_comment" ? "随机借用评论" : "自定义文案";
   setInlineFeedback(participateTextFeedback, `已切换为「${label}」`, "success");
   return true;
 }
-
 export function bindParticipateSettings() {
   document.querySelectorAll<HTMLButtonElement>("[data-participate-mode]").forEach((button) => {
     if (button.dataset.bound === "true") return;
@@ -198,7 +211,12 @@ export function bindSettingsDirtyTracking() {
   const participateSave = document.getElementById("save-participate-text");
   if (participateInput && participateInput.dataset.dirtyBound !== "true") {
     participateInput.dataset.dirtyBound = "true";
-    participateInput.addEventListener("input", () => markSaveDirty(participateSave));
+    participateInput.addEventListener("input", () => {
+      const key = participateInput.dataset.draftKey;
+      if (!key) return;
+      textDrafts.set(key, (participateInput as HTMLTextAreaElement).value);
+      markSaveDirty(participateSave);
+    });
   }
 
   const llmSave = document.getElementById("save-llm-settings");
@@ -337,108 +355,38 @@ export async function testLlmSettings() {
   }
 }
 
-export async function saveParticipateText() {
+export async function saveParticipateText(reset = false) {
   if (!isLoggedIn()) {
-    setInlineFeedback(participateTextFeedback, "请先扫码登录后再保存", "info", { autoHide: false });
+    setInlineFeedback(participateTextFeedback, "请先扫码登录后再修改文案", "info", { autoHide: false });
     return;
   }
-  const input = document.getElementById("participate-text-input") as HTMLInputElement | null;
-  const button = document.getElementById("save-participate-text") as HTMLButtonElement | null;
-  const value = input?.value?.trim() || "";
+  const input = document.querySelector<HTMLTextAreaElement>("#participate-text-input")!;
+  const key = input.dataset.draftKey;
+  if (!key) {
+    setInlineFeedback(participateTextFeedback, "请先刷新账号并核对文案", "error");
+    return;
+  }
+  const draft = textDrafts.get(key);
+  const random = state.settings?.participate_text_mode === "random_comment";
+  const defaults = getParticipateTextDefaults(state.settings);
+  const value = reset ? (random ? defaults.fallback : defaults.custom) : input.value.trim();
+  const field = random ? "participate_fallback_text" : "participate_text";
+  const button = document.querySelector<HTMLButtonElement>(reset ? "#reset-participate-text" : "#save-participate-text");
   setButtonLoading(button, true, { label: "保存中…" });
-  const mode = (state.settings?.participate_text_mode as string | undefined) || "custom";
-  const payload =
-    mode === "random_comment"
-      ? { participate_fallback_text: value }
-      : { participate_text: value };
   setInlineFeedback(participateTextFeedback, "", "info");
   try {
-    const result = await fetchJSON<ParticipateTextResult>("/api/settings/participate-text", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (input) {
-      input.value = getParticipateTextForMode(
-        {
-          ...(state.settings || {}),
-          participate_text: result.participate_text,
-          participate_fallback_text: result.participate_fallback_text,
-        } as SettingsData,
-        mode
-      );
-    }
-    if (state.settings) {
-      if (result.participate_text) state.settings.participate_text = result.participate_text;
-      if (result.participate_fallback_text) {
-        state.settings.participate_fallback_text = result.participate_fallback_text;
-      }
-    }
-    const savedText =
-      mode === "random_comment"
-        ? result.participate_fallback_text || value
-        : result.participate_text || value;
-    setInlineFeedback(
-      participateTextFeedback,
-      mode === "random_comment" ? `兜底文案已保存：${savedText}` : `参与文案已保存：${savedText}`,
-      "success"
-    );
-    setButtonLoading(button, false);
-    clearSaveDirty(button);
-    flashButtonSuccess(button);
+    if (!await updateParticipationText({ [field]: value })) return;
+    if (textDrafts.get(key) === draft) textDrafts.delete(key);
+    if (key !== input.dataset.draftKey) return;
+    renderParticipateSettings(state.settings);
+    const action = reset ? "已恢复默认" : "已保存";
+    const label = random ? "兜底文案" : "参与文案";
+    setInlineFeedback(participateTextFeedback, `${label}${action}：${state.settings?.[field]}`, "success");
   } catch (error) {
+    if (key === input.dataset.draftKey) setInlineFeedback(participateTextFeedback, errorMessage(error), "error");
+    throw error;
+  } finally {
     setButtonLoading(button, false);
-    setInlineFeedback(participateTextFeedback, errorMessage(error), "error");
-    throw error;
-  }
-}
-
-export async function resetParticipateText() {
-  if (!isLoggedIn()) {
-    setInlineFeedback(participateTextFeedback, "请先扫码登录后再恢复", "info", { autoHide: false });
-    return;
-  }
-  const mode = (state.settings?.participate_text_mode as string | undefined) || "custom";
-  const defaults = getParticipateTextDefaults((state.settings || {}) as SettingsData);
-  const payload =
-    mode === "random_comment"
-      ? { participate_fallback_text: defaults.fallback }
-      : { participate_text: defaults.custom };
-  setInlineFeedback(participateTextFeedback, "", "info");
-  try {
-    const result = await fetchJSON<ParticipateTextResult>("/api/settings/participate-text", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const input = document.getElementById("participate-text-input") as HTMLInputElement | null;
-    if (input) {
-      input.value = getParticipateTextForMode(
-        {
-          ...(state.settings || {}),
-          participate_text: result.participate_text,
-          participate_fallback_text: result.participate_fallback_text,
-        } as SettingsData,
-        mode
-      );
-    }
-    if (state.settings) {
-      if (result.participate_text) state.settings.participate_text = result.participate_text;
-      if (result.participate_fallback_text) {
-        state.settings.participate_fallback_text = result.participate_fallback_text;
-      }
-    }
-    const restoredText =
-      mode === "random_comment"
-        ? result.participate_fallback_text || defaults.fallback
-        : result.participate_text || defaults.custom;
-    setInlineFeedback(
-      participateTextFeedback,
-      mode === "random_comment" ? `已恢复默认兜底：${restoredText}` : `已恢复默认文案：${restoredText}`,
-      "success"
-    );
-  } catch (error) {
-    setInlineFeedback(participateTextFeedback, errorMessage(error), "error");
-    throw error;
+    if (key !== input.dataset.draftKey) updateParticipateTextUI(String(state.settings?.participate_text_mode || "custom"));
   }
 }

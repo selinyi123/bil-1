@@ -17,6 +17,8 @@ SECRET_FILENAMES: frozenset[str] = frozenset(
     {
         "cookies.txt",
         "llm.env",
+        "notify.json",
+        "api_sources.txt",
     }
 )
 
@@ -63,7 +65,11 @@ SANITIZE_SECRET_KEY_SUBSTR: frozenset[str] = frozenset(
 
 def secret_file_paths() -> list[Path]:
     """运行态密钥文件绝对路径（动态解析，尊重 BINGGO_HOME）。"""
-    return [app_paths.cookie_file(), app_paths.llm_env_file()]
+    paths = [app_paths.cookie_file(), app_paths.llm_env_file()]
+    paths.extend(app_paths.config_dir() / name for name in sorted(SECRET_FILENAMES - {"cookies.txt", "llm.env"}))
+    paths.extend(path for path in app_paths.accounts_dir().glob("*")
+                 if path.name.partition(".")[0].isdecimal() and path.suffix in {".txt", ".json"})
+    return paths
 
 
 def secret_filenames_csv() -> str:

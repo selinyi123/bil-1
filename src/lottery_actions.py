@@ -5,11 +5,13 @@ import os
 import random
 import time
 from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Callable, Iterator, Literal
+
+import httpx
 
 from src.bilibili_client import BilibiliClient, api_code
 from src.lottery_api import fetch_dynamic_detail, fetch_notice_for_interact, fetch_opus_detail_item
-from src.sources.common import opus_link
+from src.sources.common import is_valid_dynamic_id, opus_link
 
 ActionName = Literal["like", "follow", "favorite", "repost", "comment", "reserve"]
 
@@ -25,11 +27,12 @@ COSMO_SIMPLE_ACTION_URL = "https://api.bilibili.com/x/community/cosmo/interface/
 REPOST_URL = "https://api.vc.bilibili.com/dynamic_repost/v1/dynamic_repost/repost"
 COMMENT_URL = "https://api.bilibili.com/x/v2/reply/add"
 REPLY_MAIN_URL = "https://api.bilibili.com/x/v2/reply/main"
+REPLY_PAGE_SIZE = 20
+REPLY_FETCH_PAGES = 3
 
 FAV_CONTENT_TYPE = 24
-FOLLOWING_ATTRIBUTES = {2, 6}
+FOLLOWING_ATTRIBUTES = {"2", "6"}
 SPACE_FEED_URL = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space"
-SPACE_FEED_PAGE_SIZE = 20
 SPACE_FEED_MAX_PAGES = 3
 ACTION_INTERVAL_SEC = 1.5
 ACTION_LABELS: dict[ActionName, str] = {
@@ -55,8 +58,6 @@ def _ocr_recognize(captcha_url: str) -> str | None:
     """调用本地 OCR 服务识别验证码图片，返回验证码文本；未配置/失败返回 None。"""
     endpoint = os.environ.get(CAPTCHA_OCR_URL_ENV, "").strip() or DEFAULT_CAPTCHA_OCR_URL
     try:
-        import httpx
-
         response = httpx.post(endpoint, json={"url": captcha_url}, timeout=10.0)
         if response.status_code != 200:
             return None
@@ -92,22 +93,12 @@ class DynamicContext:
     referer: str
     comment_rid: str
     comment_type: int
-    liked: bool
-    favorited: bool
+    liked: bool | None
+    favorited: bool | None
     favorite_available: bool
-    followed: bool
-    reposted: bool
-    commented: bool
-
-
-def _api_code(payload: dict) -> int:
-    code = payload.get("code")
-    if code is None:
-        return -1
-    try:
-        return int(code)
-    except (TypeError, ValueError):
-        return -1
+    followed: bool | None
+    reposted: bool | None
+    commented: bool | None
 
 
 def _api_message(payload: dict) -> str:
@@ -183,6 +174,15 @@ def favorite_supported(
     return True
 
 
+def _status_flag(value: object) -> bool | None:
+    text = str(value).strip().lower()
+    if text in {"true", "1"}:
+        return True
+    if text in {"false", "0"}:
+        return False
+    return None
+
+
 def build_dynamic_context(
     client: BilibiliClient,
     *,
@@ -203,7 +203,7 @@ def build_dynamic_context(
     modules = item.get("modules") or {}
     stat = modules.get("module_stat") or {}
     like_obj = stat.get("like") or {}
-    liked = bool(like_obj.get("status"))
+    liked = _status_flag(like_obj.get("status"))
 
     followed = is_following(client, uid=uid, referer=referer)
     favorite_available = favorite_supported(item, client=client, dynamic_id=dynamic_id)
@@ -236,18 +236,25 @@ def build_dynamic_context(
     )
 
 
-def is_following(client: BilibiliClient, *, uid: int, referer: str) -> bool:
+def unconfirmed_state(action: ActionName) -> ActionResult:
+    return ActionResult(action, False, f"{ACTION_LABELS[action]}状态未确认，未执行", {"state_unknown": True})
+
+
+def is_following(client: BilibiliClient, *, uid: int, referer: str) -> bool | None:
     try:
         payload = client.request_json(RELATION_URL, params={"fid": uid}, referer=referer)
-    except RuntimeError:
+    except (RuntimeError, httpx.HTTPError):
+        return None
+    if not isinstance(payload, dict) or api_code(payload) != 0:
+        return None
+    data = payload.get("data")
+    attr = data.get("attribute") if isinstance(data, dict) else None
+    if str(attr) == "0":
         return False
-    if api_code(payload) != 0:
-        return False
-    attribute = int((payload.get("data") or {}).get("attribute") or 0)
-    return attribute in FOLLOWING_ATTRIBUTES
+    return True if str(attr) in FOLLOWING_ATTRIBUTES else None
 
 
-def _opus_favorite_status(client: BilibiliClient, *, dynamic_id: str, referer: str) -> bool | None:
+def is_favorited(client: BilibiliClient, *, dynamic_id: str, referer: str) -> bool | None:
     try:
         payload = client.get_json(
             "https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail",
@@ -257,35 +264,30 @@ def _opus_favorite_status(client: BilibiliClient, *, dynamic_id: str, referer: s
             },
             referer=referer,
         )
-    except RuntimeError:
+    except (RuntimeError, httpx.HTTPError):
         return None
-    if _api_code(payload) != 0:
+    if api_code(payload) != 0:
         return None
-    item = (payload.get("data") or {}).get("item") or {}
-    for module in item.get("modules") or []:
-        if module.get("module_type") != "MODULE_TYPE_STAT":
-            continue
-        favorite = (module.get("module_stat") or {}).get("favorite") or {}
-        return bool(favorite.get("status"))
-    return None
+    data = payload.get("data")
+    item = data.get("item") if isinstance(data, dict) else None
+    favorite = _extract_module_stat(item).get("favorite") if isinstance(item, dict) else None
+    return _status_flag(favorite.get("status")) if isinstance(favorite, dict) else None
 
 
-def is_favorited(client: BilibiliClient, *, dynamic_id: str, referer: str) -> bool:
-    status = _opus_favorite_status(client, dynamic_id=dynamic_id, referer=referer)
-    return bool(status)
-
-
-def is_reposted(client: BilibiliClient, *, dynamic_id: str, referer: str) -> bool:
-    notice = fetch_notice_for_interact(client, dynamic_id)
+def is_reposted(client: BilibiliClient, *, dynamic_id: str, referer: str) -> bool | None:
+    try:
+        notice = fetch_notice_for_interact(client, dynamic_id)
+    except (RuntimeError, httpx.HTTPError):
+        return None
     if notice:
-        return bool(notice[0].get("reposted"))
+        return _status_flag(notice[0].get("reposted"))
     return has_reposted_in_space_feed(client, dynamic_id=dynamic_id)
 
 
-def has_reposted_in_space_feed(client: BilibiliClient, *, dynamic_id: str) -> bool:
+def has_reposted_in_space_feed(client: BilibiliClient, *, dynamic_id: str) -> bool | None:
     uid = client.login_uid
     if not uid:
-        return False
+        return None
     referer = f"https://space.bilibili.com/{uid}/dynamic"
     offset = ""
     target = str(dynamic_id)
@@ -296,22 +298,62 @@ def has_reposted_in_space_feed(client: BilibiliClient, *, dynamic_id: str) -> bo
                 params={"host_mid": uid, "offset": offset, "type": "all"},
                 referer=referer,
             )
-        except RuntimeError:
-            return False
+        except (RuntimeError, httpx.HTTPError):
+            return None
         if api_code(payload) != 0:
-            return False
-        data = payload.get("data") or {}
-        items = data.get("items") or []
+            return None
+        data = payload.get("data")
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
         for item in items:
+            if not isinstance(item, dict) or not item.get("type"):
+                return None
             if item.get("type") != "DYNAMIC_TYPE_FORWARD":
                 continue
-            orig = item.get("orig") or {}
-            if str(orig.get("id_str") or "") == target:
+            orig = item.get("orig")
+            if not isinstance(orig, dict) or not orig.get("id_str"):
+                return None
+            if str(orig["id_str"]) == target:
                 return True
-        offset = str(data.get("offset") or "")
-        if not offset or len(items) < SPACE_FEED_PAGE_SIZE:
-            break
-    return False
+        if data.get("has_more") is False:
+            return False
+        next_offset = str(data.get("offset") or "")
+        if not next_offset or next_offset == offset:
+            return None
+        offset = next_offset
+    return None
+
+
+def iter_reply_pages(
+    client: BilibiliClient, *, rid: str, comment_type: int, referer: str,
+    pages: int = REPLY_FETCH_PAGES, page_size: int = REPLY_PAGE_SIZE,
+) -> Iterator[dict]:
+    next_cursor = 0
+    seen = set()
+    for _ in range(max(1, pages)):
+        if next_cursor in seen:
+            return
+        seen.add(next_cursor)
+        try:
+            payload = client.request_json(
+                REPLY_MAIN_URL,
+                params={"oid": rid, "type": comment_type, "mode": 3, "next": next_cursor, "ps": page_size},
+                referer=referer,
+            )
+        except (RuntimeError, httpx.HTTPError):
+            return
+        if api_code(payload) != 0 or not isinstance(payload.get("data"), dict):
+            return
+        data = payload["data"]
+        yield data
+        cursor = data.get("cursor")
+        if not isinstance(cursor, dict) or cursor.get("is_end") is True:
+            return
+        raw = cursor.get("next")
+        if not str(raw).isdecimal() or len(str(raw)) > 20:
+            return
+        next_cursor = int(raw)
 
 
 def has_comment(
@@ -321,31 +363,36 @@ def has_comment(
     comment_type: int,
     action_text: str,
     referer: str,
-) -> bool:
+) -> bool | None:
     uid = client.login_uid
-    if not uid:
-        return False
-    try:
-        payload = client.request_json(
-            REPLY_MAIN_URL,
-            params={"oid": rid, "type": comment_type, "mode": 3, "next": 0, "ps": 20},
-            referer=referer,
-        )
-    except RuntimeError:
-        return False
-    if api_code(payload) != 0:
-        return False
-    replies = (payload.get("data") or {}).get("replies") or []
     target = action_text.strip()
-    for reply in replies:
-        member = reply.get("member") or {}
-        if str(member.get("mid")) != str(uid):
-            continue
-        content = reply.get("content") or {}
-        message = str(content.get("message") or "")
-        if target and target in message:
-            return True
-    return False
+    if not uid or not target:
+        return None
+    for data in iter_reply_pages(client, rid=rid, comment_type=comment_type, referer=referer):
+        replies = data.get("replies")
+        cursor = data.get("cursor") or {}
+        if not isinstance(cursor, dict):
+            return None
+        count = cursor.get("all_count")
+        if (replies is None or replies == []) and type(count) is int and count == 0:
+            return False
+        if not isinstance(replies, list):
+            return None
+        for reply in replies:
+            member = reply.get("member") if isinstance(reply, dict) else None
+            if not isinstance(member, dict) or not member.get("mid"):
+                return None
+            if str(member["mid"]) != str(uid):
+                continue
+            content = reply.get("content")
+            if not isinstance(content, dict) or not isinstance(content.get("message"), str):
+                return None
+            if target in content["message"]:
+                return True
+        if cursor.get("is_end") is True:
+            return False
+    # 未翻到末页、游标重复或中间读取失败，都不能据此再发一条评论。
+    return None
 
 
 def like_dynamic(client: BilibiliClient, *, dynamic_id: str, csrf: str, referer: str) -> ActionResult:
@@ -361,7 +408,7 @@ def like_dynamic(client: BilibiliClient, *, dynamic_id: str, csrf: str, referer:
         referer=referer,
         raise_on_code=False,
     )
-    code = _api_code(payload)
+    code = api_code(payload)
     if code == 0:
         return ActionResult("like", True, "")
     if code == 65006:
@@ -376,11 +423,23 @@ def follow_user(client: BilibiliClient, *, uid: int, csrf: str, referer: str) ->
         referer=referer,
         raise_on_code=False,
     )
-    code = _api_code(payload)
+    code = api_code(payload)
     if code == 0:
-        return ActionResult("follow", True, f"uid={uid}")
+        from src.participate_enhance import load_participate_enhance
+
+        extra = {"newly_followed": True, "followed_uid": uid}
+        partition = load_participate_enhance().get("partition") or {}
+        if partition.get("enabled") and uid:
+            try:
+                tagid = _ensure_participate_partition(client, partition["name"])
+                extra["partitioned"] = bool(tagid and client.move_to_relation_tag(uid, tagid))
+                if extra["partitioned"]:
+                    extra["tagid"] = tagid
+            except RuntimeError:
+                extra["partitioned"] = False
+        return ActionResult("follow", True, f"uid={uid}", extra)
     if code == 22014:
-        return ActionResult("follow", True, f"uid={uid} 已关注")
+        return ActionResult("follow", True, f"uid={uid} 已关注", {"newly_followed": False})
     return ActionResult("follow", False, f"code={code} {_api_message(payload)}".strip())
 
 
@@ -391,8 +450,11 @@ def favorite_dynamic(
     csrf: str,
     referer: str,
 ) -> ActionResult:
-    if is_favorited(client, dynamic_id=dynamic_id, referer=referer):
-        return ActionResult("favorite", True, "已收藏，跳过")
+    favorited = is_favorited(client, dynamic_id=dynamic_id, referer=referer)
+    if favorited is None:
+        return unconfirmed_state("favorite")
+    if favorited:
+        return ActionResult("favorite", True, "已收藏，跳过", {"skipped": True})
 
     payload = client.post_json(
         COSMO_SIMPLE_ACTION_URL,
@@ -412,7 +474,7 @@ def favorite_dynamic(
         referer=referer,
         raise_on_code=False,
     )
-    code = _api_code(payload)
+    code = api_code(payload)
     message = _api_message(payload)
     if code == 0:
         for attempt in range(4):
@@ -484,21 +546,21 @@ def repost_dynamic(
         referer=referer,
         raise_on_code=False,
     )
-    code = _api_code(payload)
+    code = api_code(payload)
     if code == 0:
         # 记录本次真实创建出的转发动态 id（exact ownership：cleanup 只删它，
         # 而不是通过源动态 id 推断——B 站 repost 成功响应 data 含新动态 id）
-        extra: dict | None = None
+        extra = {"ownership_unknown": True}
         data = payload.get("data")
         if isinstance(data, dict):
             created_id = str(
                 data.get("dynamic_id_str") or data.get("dynamic_id") or ""
             ).strip()
-            if created_id:
+            if is_valid_dynamic_id(created_id) and created_id != dynamic_id:
                 extra = {"created_dynamic_id": created_id}
         return ActionResult("repost", True, content[:80], extra=extra)
     message = _api_message(payload)
-    if "已" in message or "重复" in message:
+    if "已转发" in message or "重复转发" in message:
         return ActionResult("repost", True, "已转发")
     return ActionResult("repost", False, f"code={code} {message}".strip())
 
@@ -519,7 +581,7 @@ def comment_dynamic(
             referer=referer,
             raise_on_code=False,
         )
-        return _api_code(payload), payload
+        return api_code(payload), payload
 
     code, payload = _post()
     if code == 0:
@@ -549,14 +611,15 @@ def comment_dynamic(
 
 def _ensure_participate_partition(client: BilibiliClient, name: str) -> int | None:
     """查找或创建指定关注分区，返回 tagid；失败返回 None。"""
-    for tag in client.get_relation_tags() or []:
+    tags = client.get_relation_tags()
+    if tags is None:
+        return None
+    for tag in tags:
         if not isinstance(tag, dict):
             continue
         if str(tag.get("name")) == name:
-            try:
-                return int(tag.get("tagid"))
-            except (TypeError, ValueError):
-                continue
+            tagid = str(tag.get("tagid"))
+            return int(tagid) if tagid.isdecimal() and int(tagid) > 0 else None
     return client.create_relation_tag(name)
 
 
@@ -567,7 +630,11 @@ def execute_full_participation(
     sender_uid: int | None = None,
     action_text: str = DEFAULT_PARTICIPATE_TEXT,
     on_step: Callable[[int, int, str, ActionName], None] | None = None,
+    actions: list[ActionResult] | None = None,
 ) -> tuple[list[ActionResult], DynamicContext]:
+    # 调用方持有已完成动作，后续网络异常或取消时仍能写入台账。
+    if actions is None:
+        actions = []
     text = (action_text or DEFAULT_PARTICIPATE_TEXT).strip() or DEFAULT_PARTICIPATE_TEXT
     context = build_dynamic_context(
         client,
@@ -588,7 +655,6 @@ def execute_full_participation(
         on_step(step_index, total_steps, message, action_name)
 
     csrf, my_uid = client.require_login()
-    actions: list[ActionResult] = []
 
     # 参与增强配置（抄热评由 participate_text 层处理；这里管 @好友/话题/随机间隔）
     from src.participate_enhance import load_participate_enhance
@@ -606,38 +672,30 @@ def execute_full_participation(
         time.sleep(max(0.0, random.uniform(low, high)))
 
     report_step(1, "like")
-    if context.liked:
-        actions.append(ActionResult("like", True, "已点赞，跳过"))
+    if context.liked is None:
+        actions.append(unconfirmed_state("like"))
+    elif context.liked:
+        actions.append(ActionResult("like", True, "已点赞，跳过", {"skipped": True}))
     else:
         actions.append(like_dynamic(client, dynamic_id=dynamic_id, csrf=csrf, referer=context.referer))
     _action_sleep()
 
     report_step(2, "follow")
-    if context.followed:
-        actions.append(ActionResult("follow", True, f"uid={context.sender_uid} 已关注，跳过"))
+    if context.followed is None:
+        actions.append(unconfirmed_state("follow"))
+    elif context.followed:
+        actions.append(ActionResult("follow", True, f"uid={context.sender_uid} 已关注，跳过", {"skipped": True}))
     else:
-        follow_result = follow_user(client, uid=context.sender_uid, csrf=csrf, referer=context.referer)
-        actions.append(follow_result)
-        # 仅关注成功后才移入"抽奖临时关注"分区；关注失败不产生额外副作用
-        # （修复：此前不看 follow_result.ok，失败也会创建/移动分区）
-        if follow_result.ok:
-            partition_cfg = enhance.get("partition") or {}
-            if partition_cfg.get("enabled", False) and context.sender_uid:
-                try:
-                    tagid = _ensure_participate_partition(
-                        client, str(partition_cfg.get("name") or "抽奖临时关注")
-                    )
-                    if tagid:
-                        client.move_to_relation_tag(context.sender_uid, tagid)
-                except RuntimeError:
-                    pass
+        actions.append(follow_user(client, uid=context.sender_uid, csrf=csrf, referer=context.referer))
     _action_sleep()
 
     report_step(3, "favorite")
     if not context.favorite_available:
-        actions.append(ActionResult("favorite", True, "无收藏入口，跳过"))
+        actions.append(ActionResult("favorite", True, "无收藏入口，跳过", {"skipped": True}))
+    elif context.favorited is None:
+        actions.append(unconfirmed_state("favorite"))
     elif context.favorited:
-        actions.append(ActionResult("favorite", True, "已收藏，跳过"))
+        actions.append(ActionResult("favorite", True, "已收藏，跳过", {"skipped": True}))
     else:
         actions.append(
             favorite_dynamic(client, dynamic_id=dynamic_id, csrf=csrf, referer=context.referer)
@@ -645,8 +703,10 @@ def execute_full_participation(
     _action_sleep()
 
     report_step(4, "repost")
-    if context.reposted:
-        actions.append(ActionResult("repost", True, "已转发，跳过"))
+    if context.reposted is None:
+        actions.append(unconfirmed_state("repost"))
+    elif context.reposted:
+        actions.append(ActionResult("repost", True, "已转发，跳过", {"skipped": True}))
     else:
         repost_content, repost_ctrl = assemble_repost_content(
             text,
@@ -667,8 +727,10 @@ def execute_full_participation(
     _action_sleep()
 
     report_step(5, "comment")
-    if context.commented:
-        actions.append(ActionResult("comment", True, "已评论，跳过"))
+    if context.commented is None:
+        actions.append(unconfirmed_state("comment"))
+    elif context.commented:
+        actions.append(ActionResult("comment", True, "已评论，跳过", {"skipped": True}))
     else:
         actions.append(
             comment_dynamic(

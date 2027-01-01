@@ -5,9 +5,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from src.config_files import SENSITIVE_FIELDS
 from src.secrets_inventory import is_redact_secret_key
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"""(?:https?|file)://[^\s<>"']+""", re.IGNORECASE), "[链接已隐藏]"),
     (re.compile(r"(SESSDATA=)[^\s;|&]+", re.IGNORECASE), r"\1***"),
     (re.compile(r"(bili_jct=)[^\s;|&]+", re.IGNORECASE), r"\1***"),
     (re.compile(r"(DedeUserID=)[^\s;|&]+", re.IGNORECASE), r"\1***"),
@@ -39,7 +41,7 @@ def redact_obj(obj: Any) -> Any:
         cleaned: dict[str, Any] = {}
         for key, value in obj.items():
             key_s = str(key)
-            if is_redact_secret_key(key_s):
+            if is_redact_secret_key(key_s) or (isinstance(value, str) and key_s.lower() in SENSITIVE_FIELDS):
                 cleaned[key_s] = "***"
             else:
                 cleaned[key_s] = redact_obj(value)

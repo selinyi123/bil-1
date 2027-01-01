@@ -1,4 +1,4 @@
-"""定时点击调度器：只向 JobRunner 投递意图，撞车即停，绝不 cancel。"""
+"""定时调度器仅向 JobRunner 投递任务，冲突时跳过本次，不取消在途任务。"""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from typing import Any, Literal
 from src.app_logging import get_logger
 from src.bilibili_auth import resolve_effective_uid
 from src.job_store import get_job
+from src.log_redact import redact_obj, redact_text
 from web.account_service import get_account_profile
-from web.api_errors import AppError, ErrorCode
+from web.api_errors import AppError, require_matching_uid
 from web.auto_config import (
     ACTION_LABELS,
     ALLOWED_CLICK_ACTIONS,
@@ -205,6 +206,7 @@ class AutoScheduler:
     def __init__(self, job_runner: JobRunner | None = None) -> None:
         self._runner = job_runner or runner
         self._lock = threading.Lock()
+        self._lifecycle = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._logs: deque[LogEntry] = deque(maxlen=200)
@@ -223,17 +225,19 @@ class AutoScheduler:
         slot = _next_slot(now)
         probe = _probe_job(self._runner)
         with self._lock:
-            self._status.logs = [
+            snapshot = self._status.to_dict()
+            snapshot["logs"] = [
                 {"ts": e.ts, "level": e.level, "message": e.message} for e in list(self._logs)[-80:]
             ]
-            self._status.next_slot = slot
-            self._status.next_hint = slot.get("hint") or ""
-            self._status.job_probe = probe
-            self._status.server_now = _now_iso()
-            self._status.server_now_unix = int(now.timestamp())
-            if not self._status.refresh_pipeline:
-                self._status.refresh_pipeline = _idle_pipeline()
-            return self._status.to_dict()
+        # 读请求不能覆盖调度循环上一次推送的刻度，尤其是休眠唤醒后的首次查询。
+        snapshot.update(
+            next_slot=slot,
+            next_hint=slot.get("hint") or "",
+            job_probe=probe,
+            server_now=now.strftime("%Y-%m-%d %H:%M:%S"),
+            server_now_unix=int(now.timestamp()),
+        )
+        return redact_obj(snapshot)
 
     def start(self, *, rotate_accounts: bool = False) -> dict[str, Any]:
         """启动调度器。`rotate_accounts` 只作用于本次运行，不持久化。
@@ -241,17 +245,20 @@ class AutoScheduler:
         调度器自身重启即停，开关比它活得久没有意义——那会造成"我以为没开轮转，
         一按启动就开始用多个号操作"。默认关闭，每次启动显式勾选。
         """
-        with self._lock:
-            if self._thread and self._thread.is_alive() and self._status.state == "running":
+        with self._lifecycle:
+            return self._start(rotate_accounts)
+
+    def _start(self, rotate_accounts: bool) -> dict[str, Any]:
+        if self._thread and self._thread.is_alive():
+            if not self._stop_event.is_set():
                 raise RuntimeError("调度器已在运行")
+            self._thread.join()
         # 轮转判定会写日志，必须在"已在运行"检查之后：否则对运行中的调度器
         # 再点一次启动，会先往运维日志里写一条轮转结论，再抛"调度器已在运行"。
         pool = self._rotation_pool() if rotate_accounts else []
         rotate = bool(rotate_accounts) and self._rotation_is_available(pool)
         with self._lock:
-            if self._status.state == "fatal":
-                self._status.fatal_error = None
-            self._stop_event.clear()
+            self._stop_event = threading.Event()
             self._status.state = "running"
             self._status.message = "调度器运行中"
             self._status.started_at = _now_iso()
@@ -259,14 +266,15 @@ class AutoScheduler:
             self._status.fatal_error = None
             self._status.rotate_accounts = rotate
             self._status.current_phase = "等待下一刻度"
+            self._status.refresh_batch_key = None
             self._status.refresh_pipeline = _idle_pipeline()
             self._thread = threading.Thread(target=self._loop, name="binggo-auto-scheduler", daemon=True)
             self._thread.start()
-        self._log("info", "调度器已启动（仅点击 5 个按钮，不干涉抽奖程序其它功能）")
+        self._log("info", "调度器已启动，按计划刷新、参与和检查中奖")
         if rotate:
             self._log("info", f"多账号轮转已启用：{len(pool)} 个账号按刻度依次参与")
             self._warn_if_accounts_share_exit_ip(pool)
-            self._warn_if_enhance_is_shared()
+            self._warn_if_enhance_is_shared(pool)
         self._schedule_auto_snapshot(force=True)
         return self.get_status()
 
@@ -297,16 +305,14 @@ class AutoScheduler:
                 "将共用同一出口 IP",
             )
 
-    def _warn_if_enhance_is_shared(self) -> None:
-        """参与增强是全局配置：轮转换 cookie，不换话术指纹。
-
-        同一批活动下 N 个账号 @ 同一群好友、带同一个话题标签，比共用出口 IP
-        更直接地表明这些号属于同一个人。per-account 配置是 SPEC §6 的 gap；
-        在它落地前，风险至少要出现在做决定的地方，而不是只躺在文档里。
-        与出口 IP 同样**只警告不阻止**——那是你的判断。
-        """
+    def _warn_if_enhance_is_shared(self, pool: list[int]) -> None:
+        """只统计实际使用共享配置的轮转账号。"""
+        from src.config_files import config_json_path
         from src.participate_enhance import load_participate_enhance
 
+        count = sum(not config_json_path("participate_enhance.json", uid).exists() for uid in pool)
+        if count < 2:
+            return
         config = load_participate_enhance()
         shared: list[str] = []
         at_users = config.get("at_users") or []
@@ -317,65 +323,78 @@ class AutoScheduler:
         if shared:
             self._log(
                 "warn",
-                f"参与增强为全局配置，所有轮转账号共用同一份{'、'.join(shared)}，"
-                "是话术指纹层面的账号关联信号",
+                f"{count} 个轮转账号共用{'、'.join(shared)}，请确认这些设置适用于每个账号",
             )
 
     def stop(self, *, reason: str = "用户停止") -> dict[str, Any]:
         """只停止本调度器，绝不取消抽奖端任务。"""
-        self._stop_event.set()
-        with self._lock:
-            if self._status.state == "running":
-                self._status.state = "stopped"
-                self._status.message = reason
-                self._status.stopped_at = _now_iso()
-                self._status.current_phase = ""
-                self._status.refresh_pipeline = _idle_pipeline()
-        self._log("warn", f"调度器已停止：{reason}")
-        self._schedule_auto_snapshot(force=True)
-        return self.get_status()
+        with self._lifecycle:
+            with self._lock:
+                self._stop_event.set()
+            # 只等调度线程退出，不能持有它需要的状态锁，也不等待或取消 Job。
+            if self._thread and self._thread.is_alive():
+                self._thread.join()
+            with self._lock:
+                if self._status.state == "running":
+                    self._status.state = "stopped"
+                    self._status.message = reason
+                    self._status.stopped_at = _now_iso()
+                    self._status.current_phase = ""
+                    self._status.refresh_batch_key = None
+                    self._status.refresh_pipeline = _idle_pipeline()
+            self._log("warn", f"调度器已停止：{reason}")
+            self._schedule_auto_snapshot(force=True)
+            return self.get_status()
 
     def _fatal(self, message: str) -> None:
-        self._stop_event.set()
         with self._lock:
+            if self._stop_event.is_set():
+                return
+            self._stop_event.set()
             self._status.state = "fatal"
-            self._status.message = "因任务撞车或严重错误已停机"
+            self._status.message = "因严重错误已停机"
             self._status.fatal_error = message
             self._status.stopped_at = _now_iso()
             self._status.current_phase = "已停机"
-            self._status.refresh_pipeline = {
-                **(self._status.refresh_pipeline or _idle_pipeline()),
-                "active": False,
-            }
+            if self._status.refresh_pipeline.get("active"):
+                # 停止等待无法证明在途任务失败，不把它记到上一个批次。
+                self._status.refresh_batch_key = None
+                self._status.refresh_pipeline = _idle_pipeline()
         self._log("error", f"致命停机：{message}")
         self._schedule_auto_snapshot(force=True)
 
     def _log(self, level: str, message: str) -> None:
-        entry = LogEntry(ts=_now_iso(), level=level, message=message)
+        entry = LogEntry(ts=_now_iso(), level=level, message=redact_text(message))
         with self._lock:
             self._logs.append(entry)
         self._publish_auto_log(entry)
 
-    def _set_phase(self, phase: str, message: str | None = None) -> None:
+    def _set_phase(
+        self, phase: str, message: str | None = None, *, refresh_result: tuple[str, list[str]] | None = None
+    ) -> None:
+        slot = _next_slot(datetime.now(CN_TZ))
         with self._lock:
-            prev = (
-                self._status.current_phase,
-                self._status.message,
-                (self._status.next_slot or {}).get("due_at"),
-            )
+            if refresh_result is not None:
+                # 批次、步骤和阶段一次发布，避免已完成的批次仍显示「等待结束」。
+                key, completed = refresh_result
+                pipeline = _idle_pipeline()
+                if completed:
+                    for i, step in enumerate(pipeline["steps"]):
+                        step["status"] = completed[i] if i < len(completed) else "skipped"
+                self._status.refresh_batch_key = key if completed else None
+                self._status.refresh_pipeline = pipeline
+            elif (
+                self._status.current_phase == phase
+                and (message is None or self._status.message == message)
+                and self._status.next_slot == slot
+            ):
+                return
             self._status.current_phase = phase
             if message is not None:
                 self._status.message = message
-            slot = _next_slot(datetime.now(CN_TZ))
             self._status.next_slot = slot
             self._status.next_hint = slot.get("hint") or ""
-            changed = prev != (
-                self._status.current_phase,
-                self._status.message,
-                (self._status.next_slot or {}).get("due_at"),
-            )
-        if changed:
-            self._schedule_auto_snapshot(force=False)
+        self._schedule_auto_snapshot()
 
     def _publish_auto_log(self, entry: LogEntry) -> None:
         try:
@@ -416,6 +435,8 @@ class AutoScheduler:
 
                         def _fire() -> None:
                             with self._lock:
+                                if self._snapshot_timer is not threading.current_thread():
+                                    return
                                 self._snapshot_timer = None
                                 if not self._snapshot_pending:
                                     return
@@ -441,45 +462,31 @@ class AutoScheduler:
         except Exception:
             logger.exception("发布 auto.snapshot 失败")
 
-    def _set_pipeline(self, *, active: bool, step_index: int = -1, waiting: bool = False) -> None:
-        steps = []
-        for i, item in enumerate(REFRESH_STEPS):
-            if not active or step_index < 0:
-                status = "pending"
-            elif i < step_index:
-                status = "done"
-            elif i == step_index:
-                status = "waiting" if waiting else "active"
-            else:
-                status = "pending"
-            steps.append({**item, "status": status, "index": i})
-        pipeline = {
-            "active": active,
-            "step_index": step_index,
-            "waiting": waiting,
-            "steps": steps,
-        }
+    def _set_pipeline(
+        self, *, active: bool, step_index: int = -1, waiting: bool = False, completed: list[str] | None = None
+    ) -> None:
+        pipeline = _idle_pipeline()
+        steps = pipeline["steps"]
+        for step, result in zip(steps, completed or []):
+            step["status"] = result
         with self._lock:
-            prev = self._status.refresh_pipeline
-            if (
-                prev
-                and prev.get("active") == pipeline["active"]
-                and prev.get("step_index") == pipeline["step_index"]
-                and prev.get("waiting") == pipeline["waiting"]
-            ):
+            if active and step_index >= 0:
+                pipeline.update(active=True, step_index=step_index, waiting=waiting)
+                if waiting:
+                    # 从提交切换到等待终态时保留前面步骤的实际结果。
+                    steps[:step_index] = self._status.refresh_pipeline["steps"][:step_index]
+                steps[step_index]["status"] = "waiting" if waiting else "active"
+            if self._status.refresh_pipeline == pipeline:
                 return
             self._status.refresh_pipeline = pipeline
-        self._schedule_auto_snapshot(force=False)
+        self._schedule_auto_snapshot()
 
     def _loop(self) -> None:
         try:
             while not self._stop_event.is_set():
                 now = datetime.now(CN_TZ)
                 with self._lock:
-                    self._status.last_tick_at = _now_iso()
-                    slot = _next_slot(now)
-                    self._status.next_slot = slot
-                    self._status.next_hint = slot.get("hint") or ""
+                    self._status.last_tick_at = now.strftime("%Y-%m-%d %H:%M:%S")
 
                 if now.hour in REFRESH_HOURS and now.minute == 0:
                     key = f"{now:%Y-%m-%d-%H}"
@@ -512,44 +519,48 @@ class AutoScheduler:
     def _run_refresh_batch(self, key: str) -> None:
         self._set_phase("刷新批次", f"开始刷新批次 {key}")
         self._log("info", f"刷新批次开始 {key}：一键更新 → 监控动态 → 刷新状态")
-        self._set_pipeline(active=True, step_index=0, waiting=False)
-        actions = ("refresh_all", "refresh_watch", "refresh_status")
+        completed: list[str] = []
         try:
-            for index, action in enumerate(actions):
+            for index, item in enumerate(REFRESH_STEPS):
                 if self._stop_event.is_set():
                     self._set_pipeline(active=False)
                     return
-                self._set_pipeline(active=True, step_index=index, waiting=False)
+                self._set_pipeline(active=True, step_index=index, completed=completed)
                 try:
-                    self._click_and_wait(action, pipeline_index=index)
+                    outcome = self._click_and_wait(item["action"], pipeline_index=index)
+                    if outcome.get("skipped"):
+                        completed.append("skipped")
+                    elif (attention := (outcome.get("job") or {}).get("attention")) in {"partial", "incomplete", "unknown"}:
+                        completed.append(attention)
+                    else:
+                        completed.append("done")
+                except CollisionError:
+                    raise
                 except Exception as exc:
                     if _is_hard_failure(exc):
                         raise
-                    self._log("warn", f"「{ACTION_LABELS.get(action, action)}」业务结束：{exc}，继续下一项")
-            self._done_refresh.add(key)
-            with self._lock:
-                self._status.refresh_batch_key = key
-            self._log("info", f"刷新批次完成 {key}")
-            self._set_pipeline(active=False)
-            self._set_phase("等待下一刻度", "刷新批次已完成")
+                    kind = getattr(exc, "error_kind", None)
+                    completed.append({"business_partial": "partial", "cancelled": "cancelled"}.get(kind, "error"))
+                    self._log("warn", f"「{item['label']}」业务结束：{exc}，继续下一项")
+            labels = {"skipped": "已跳过", "partial": "部分完成", "cancelled": "已取消", "error": "失败",
+                      "incomplete": "记录不全", "unknown": "待核实"}
+            issues = [f"{s['label']}{labels[r]}" for s, r in zip(REFRESH_STEPS, completed) if r in labels]
+            summary = "刷新批次已完成" if not issues else "刷新批次结束，" + "，".join(issues)
+            self._log("warn" if issues else "info", f"{key} {summary}")
         except CollisionError as exc:
             # 已有写任务在跑（Web 或 CLI）：跳过本时间槽，下个槽照常，不停机。
             self._log("warn", f"刷新批次 {key} 撞车已跳过：{exc}")
-            self._done_refresh.add(key)
-            self._set_pipeline(active=False)
-            self._set_phase("等待下一刻度", "已有写任务在运行，跳过本批次")
-            return
+            summary = "已有写任务在运行，跳过剩余步骤" if completed else "已有写任务在运行，跳过本批次"
         except Exception as exc:
             if _is_hard_failure(exc):
                 self._fatal(str(exc))
                 return
             self._log("error", f"刷新批次中断 {key}：{exc}")
-            self._done_refresh.add(key)
-            self._set_pipeline(active=False)
-            self._set_phase("等待下一刻度", f"刷新批次异常已跳过：{exc}")
+            summary = f"刷新批次异常已跳过：{exc}"
+        self._done_refresh.add(key)
+        self._set_phase("等待下一刻度", summary, refresh_result=(key, completed))
 
     def _run_triple_slot(self, key: str) -> None:
-        self._set_pipeline(active=False)
         with self._lock:
             rotating = self._status.rotate_accounts
         rotate_to_uid = rotation_uid_for_slot(key, self._rotation_pool()) if rotating else None
@@ -558,6 +569,8 @@ class AutoScheduler:
         self._log("info", f"三连参与刻度 {key}{suffix}")
         try:
             outcome = self._click_and_wait("participate_triple", rotate_to_uid=rotate_to_uid)
+            if self._stop_event.is_set() and not outcome.get("job"):
+                return
             self._done_triple.add(key)
             with self._lock:
                 self._status.triple_slot_key = key
@@ -597,7 +610,6 @@ class AutoScheduler:
 
     def _run_check_prize_slot(self, key: str) -> None:
         """整点 :30 的中奖深检。轮转序号与三连不同，见 check_prize_uid_for_slot。"""
-        self._set_pipeline(active=False)
         with self._lock:
             rotating = self._status.rotate_accounts
         rotate_to_uid = check_prize_uid_for_slot(key, self._rotation_pool()) if rotating else None
@@ -605,11 +617,13 @@ class AutoScheduler:
         self._set_phase("中奖深检", f"触发中奖深检 {key}{suffix}")
         self._log("info", f"中奖深检刻度 {key}{suffix}")
         try:
-            self._click_and_wait("check_prize", rotate_to_uid=rotate_to_uid)
+            outcome = self._click_and_wait("check_prize", rotate_to_uid=rotate_to_uid)
+            if self._stop_event.is_set() and not outcome.get("job"):
+                return
             self._done_check_prize.add(key)
             with self._lock:
                 self._status.check_prize_slot_key = key
-            self._set_phase("等待下一刻度", "中奖深检已完成")
+            self._set_phase("等待下一刻度", (outcome or {}).get("message") or "中奖深检已完成")
         except CollisionError as exc:
             self._log("warn", f"中奖深检刻度 {key} 撞车已跳过：{exc}")
             self._done_check_prize.add(key)
@@ -633,6 +647,8 @@ class AutoScheduler:
             raise ValueError(f"禁止的操作：{action}")
 
         label = ACTION_LABELS.get(action, action)
+        if self._stop_event.is_set():
+            return {"skipped": True, "message": "调度已停止", "job": None}
         self._set_phase(f"点击：{label}", f"正在点击「{label}」")
         self._log("info", f"点击按钮：{label} ({action})")
 
@@ -648,27 +664,25 @@ class AutoScheduler:
 
         try:
             # 轮转时必须查轮转到的号：活跃号的登录态与本次要用的身份无关
-            validate_job_prerequisites(action, get_account_profile(rotate_to_uid))
+            account = get_account_profile(rotate_to_uid)
+            validate_job_prerequisites(action, account)
             effective_uid = rotate_to_uid if rotate_to_uid is not None else resolve_effective_uid()
-            if effective_uid is None:
-                raise AppError(ErrorCode.AUTH_REQUIRED, "未检测到当前有效账号身份")
+            effective_uid = require_matching_uid(account, effective_uid, None)
         except AppError as exc:
             self._log("warn", f"跳过「{label}」：{exc}（本次调度不执行）")
             return {"skipped": True, "message": str(exc), "job": None}
 
         params = {"from_auto": True} if action == "participate_triple" else {}
-        job_id = self._runner.try_start(
-            action,
-            params,
-            source="auto",
-            account_uid=str(effective_uid),
-            # 轮转时按 uid 直接取该账号凭据，不切 active、不动 cookies.txt
-            capture_uid=rotate_to_uid,
-        )
-        if job_id is None:
-            raise CollisionError(f"点击「{label}」失败：已有任务正在运行")
-
+        # 账号检查可能耗时，停止和投递必须在同一把锁里决定先后。
         with self._lock:
+            if self._stop_event.is_set():
+                return {"skipped": True, "message": "调度已停止", "job": None}
+            job_id = self._runner.try_start(
+                action, params, source="auto", account_uid=str(effective_uid),
+                capture_uid=rotate_to_uid,
+            )
+            if job_id is None:
+                raise CollisionError(f"点击「{label}」失败：已有任务正在运行")
             self._status.last_click = {
                 "action": action,
                 "label": label,
@@ -682,6 +696,8 @@ class AutoScheduler:
             self._set_pipeline(active=True, step_index=pipeline_index, waiting=True)
 
         final = self._wait_until_terminal(job_id, label)
+        if self._stop_event.is_set():
+            return {"skipped": True, "message": "调度已停止", "job": final or {"id": job_id}}
         state = str(final.get("state") or "")
         msg = str(final.get("message") or "")
         result = final.get("result") if isinstance(final.get("result"), dict) else {}
@@ -705,7 +721,7 @@ class AutoScheduler:
         """按 job id 只读轮询至终态。绝不 cancel。"""
         deadline = time.monotonic() + JOB_POLL_TIMEOUT_SEC
         self._set_phase(f"等待结束：{label}", f"已点击「{label}」，等待抽奖端自行结束…")
-        time.sleep(0.8)
+        self._stop_event.wait(0.8)
         last: dict[str, Any] = {}
         while not self._stop_event.is_set():
             if time.monotonic() > deadline:
@@ -724,11 +740,7 @@ class AutoScheduler:
         return last
 
     def _resolve_error_kind(self, job_id: int, final: dict[str, Any]) -> str | None:
-        """尽力解析 job 终态的 error_kind：先看状态 dict，再回退 DB 行。
-
-        当前 JobStatus 尚未透出 error_kind，DB 行（get_job）是可靠来源；
-        未来若状态透出，优先取用，保持向后兼容。
-        """
+        """优先取终态的 error_kind，旧回执缺字段时回读数据库。"""
         kind = final.get("error_kind")
         if isinstance(kind, str) and kind:
             return kind
@@ -750,6 +762,7 @@ def _probe_job(job_runner: JobRunner) -> dict[str, Any]:
         "ok": True,
         "reachable": True,
         "job_state": state,
+        "job_attention": job.get("attention") or "",
         "job_id": job.get("id"),
         "job_action": str(job.get("action") or ""),
         "job_message": str(job.get("message") or ""),

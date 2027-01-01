@@ -12,6 +12,76 @@ async function openSources(page: import("@playwright/test").Page) {
 }
 
 test.describe("Frontend contract safety", () => {
+  test("a missing write receipt shows confirmed steps without a retry button", async ({ page, request }) => {
+    await page.clock.install();
+    await setE2EState(request, { account: "logged_in", llm: "ready" });
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "EventSource", { value: undefined, configurable: true });
+    });
+    await gotoOverview(page);
+    await page.locator("[data-section='activities']").click();
+    const participate = page.locator("[data-action='participate'][data-dynamic-id]:visible").first();
+    await expect(participate).toBeVisible();
+    const id = await participate.getAttribute("data-dynamic-id");
+    let submitted = false;
+    await page.route("**/api/jobs", async (route) => {
+      submitted = true;
+      await route.fulfill({ json: { ok: true, job: { id: 9902, state: "running", action: "participate" } } });
+    });
+    await page.route("**/api/jobs/9902", async (route) => {
+      if (!submitted) return route.continue();
+      await route.fulfill({ json: {
+        id: 9902, state: "error", action: "participate", message: "写入结果未知，未自动重发",
+        finished_at: "2026-12-26T09:00:00Z",
+        result: { dynamic_id: id, status: "failed", outcome_unknown: true, actions: [
+          { action: "follow", ok: false, extra: { state_unknown: true } },
+          { action: "repost", ok: true },
+          { action: "comment", ok: false, extra: { outcome_unknown: true } },
+        ] },
+      } });
+    });
+    await participate.click();
+    await expect(page.locator("#job-result-title")).toContainText("待核实");
+    await expect(page.locator("#job-result-body")).toContainText("关注未执行");
+    await expect(page.locator("#job-result-body")).toContainText("✓ 转发");
+    await expect(page.locator("#job-result-body")).toContainText("评论待核实");
+    await expect(page.locator("#job-result-hint")).toContainText("B 站");
+    await expect(page.locator("#job-result-actions [data-failure-action='retry']")).toHaveCount(0);
+    const source = page.locator("#job-result-body").getByRole("link", { name: /原动态/ });
+    await page.mouse.move(0, 0);
+    await source.focus();
+    await page.clock.runFor(4000);
+    await expect(source).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.clock.runFor(4000);
+    await expect(page.locator("#job-result-banner")).toBeHidden();
+  });
+
+  test("cleanup preview keeps manual follows and sends an explicit dry run", async ({ page, request }) => {
+    await setE2EState(request, { account: "logged_in", llm: "ready" });
+    await gotoOverview(page);
+    const panel = page.locator(".extra-tools-panel");
+    await expect(panel).toContainText("手动关注");
+    await panel.locator("#cleanup-whitelist").fill("123，456");
+    let requestBody: unknown;
+    await page.route("**/api/jobs", async (route) => {
+      requestBody = route.request().postDataJSON();
+      await route.fulfill({ json: { ok: true, job: {
+        id: 9903, state: "success", action: "clear_follows", message: "预演完成", result: { dry_run: true },
+      } } });
+    });
+    await panel.locator("[data-extra-tool='clear_dry']").click();
+    await expect.poll(() => requestBody).toMatchObject({
+      action: "clear_follows", params: { white_list: "123,456", dry_run: true },
+    });
+    await panel.locator("#cleanup-delete-dynamic").uncheck();
+    await expect(panel.locator("#cleanup-max-days")).toBeDisabled();
+    await expect(panel.locator("#cleanup-partition-name")).toBeVisible();
+    await expect(panel.locator("[data-cleanup-scope]")).toContainText("只清理临时关注");
+    await panel.locator("#cleanup-delete-dynamic").check();
+    await expect(panel.locator("#cleanup-max-days")).toBeEnabled();
+  });
+
   test("notify config GET failure disables save instead of treating it as empty config", async ({ page, request }) => {
     await setE2EState(request, { account: "logged_in", llm: "ready" });
     await page.route("**/api/settings/notify", async (route) => {
@@ -71,7 +141,7 @@ test.describe("Frontend contract safety", () => {
         contentType: "application/json",
         body: JSON.stringify({
           ok: true,
-          uid: 123456,
+          uid: 999001,
           editable: true,
           effective_source: "account",
           effective_proxy: "http://proxy.example.com:8080",
@@ -127,6 +197,8 @@ test.describe("Frontend contract safety", () => {
     await expect(page.locator("[data-ds8-input]")).toHaveValue("123456789012345678");
     await expect(page.locator("[data-ds9-input]")).toHaveValue("抽奖");
     await expect(page.locator("[data-ds10-list]")).toContainText("https://api.example.com/…?…");
+    await expect(page.locator("[data-ds10-list]")).toContainText("a".repeat(12));
+    await expect(page.locator("[data-ds10-list]")).not.toContainText("a".repeat(13));
     await expect(page.locator("[data-ds10-input]")).toHaveAttribute("type", "password");
   });
 
@@ -148,7 +220,7 @@ test.describe("Frontend contract safety", () => {
         body: JSON.stringify({ ok: true, job: { id: 9901, state: "running", action: "participate" } }),
       });
     });
-    await page.route("**/api/jobs/current", async (route) => {
+    await page.route("**/api/jobs/9901", async (route) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",

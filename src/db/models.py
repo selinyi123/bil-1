@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional, get_args
 
 from sqlalchemy import Column, Index, Text
 from sqlmodel import Field, SQLModel
+
+ParticipationStatus = Literal["已参加", "未参加"]
+PARTICIPATION_STATUSES = get_args(ParticipationStatus)
 
 
 class SchemaMeta(SQLModel, table=True):
@@ -70,6 +73,18 @@ class ParticipationActionRow(SQLModel, table=True):
     action_text: str = ""
     actions_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
     context_snapshot_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
+
+
+class CleanupOwnershipRow(SQLModel, table=True):
+    """独立于滚动动作日志。target_id 为转发 ID、被关注 UID 或迁移来的旧源 ID。"""
+
+    __tablename__ = "cleanup_ownership"
+
+    uid: str = Field(primary_key=True)
+    kind: str = Field(primary_key=True)
+    target_id: str = Field(primary_key=True)
+    dynamic_id: str
+    tagid: Optional[int] = None
 
 
 class SourceCheckpointRow(SQLModel, table=True):
@@ -207,6 +222,15 @@ class DrawReminderSnapshotRow(SQLModel, table=True):
     drawing_soon_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
     at_notify_url: Optional[str] = None
     updated_at: int = 0
+
+
+class JobCounterRow(SQLModel, table=True):
+    """仅保留已分配的最大任务编号，任务历史过期时不能复用旧回执。"""
+
+    __tablename__ = "job_counter"
+
+    id: int = Field(default=1, primary_key=True)
+    last_id: int = 0
 
 
 class JobRow(SQLModel, table=True):

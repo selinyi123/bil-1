@@ -23,7 +23,7 @@ def main() -> int:
 
     arch = subprocess.check_output(["uname", "-m"], text=True).strip()
     if arch != "arm64":
-        print(f"WARNING: arch={arch}; official target is Apple Silicon arm64.", file=sys.stderr)
+        raise SystemExit(f"Cannot publish an arm64 package from {arch}.")
 
     sys.path.insert(0, str(ROOT))
     from src.app_paths import __version__ as app_version
@@ -37,7 +37,7 @@ def main() -> int:
 
     print("==> frontend")
     if not shutil.which("npm"):
-        print("Node.js/npm required (Node 20 recommended)", file=sys.stderr)
+        print("Node.js/npm required (Node 24 recommended)", file=sys.stderr)
         return 1
     run(["npm", "ci"], cwd=ROOT / "web" / "frontend")
     run(["npm", "run", "build"], cwd=ROOT / "web" / "frontend")
@@ -64,7 +64,7 @@ def main() -> int:
     if stage.exists():
         shutil.rmtree(stage)
     stage.mkdir(parents=True)
-    shutil.copytree(app_path, stage / "Binggo.app")
+    shutil.copytree(app_path, stage / "Binggo.app", symlinks=True)
 
     portable = stage / "BinggoPortable.command"
     portable.write_text(
@@ -106,7 +106,7 @@ def main() -> int:
     if dmg_stage.exists():
         shutil.rmtree(dmg_stage)
     dmg_stage.mkdir(parents=True)
-    shutil.copytree(app_path, dmg_stage / "Binggo.app")
+    shutil.copytree(app_path, dmg_stage / "Binggo.app", symlinks=True)
     applications_link = dmg_stage / "Applications"
     if applications_link.exists() or applications_link.is_symlink():
         applications_link.unlink()

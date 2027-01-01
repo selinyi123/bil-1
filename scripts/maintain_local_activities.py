@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import sys
 import time
@@ -13,9 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from scripts._maintenance import maintenance_args, maintenance_parser
 from src.activity_store import load_activities, replace_all_activities
 from src.bilibili_client import BilibiliClient
-from src.dead_links import is_dynamic_deleted, partition_alive_dynamic_ids, purge_dynamic_ids
+from src.dead_links import is_dynamic_deleted, partition_alive_dynamic_ids
 from src.fetch_activity_info import is_enriched_complete
 from src.lottery_classifier import is_charging_lottery_activity, PARTICIPATABLE_TYPES
 from src.lottery_enricher import enrich_activity
@@ -52,11 +52,10 @@ def _enrich_one(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="治理本地活动库")
+    parser = maintenance_parser("治理本地活动库")
     parser.add_argument("--workers", type=int, default=4, help="详情补全并发数")
     parser.add_argument("--skip-enrich", action="store_true", help="仅删除，不补全详情")
-    parser.add_argument("--dry-run", action="store_true", help="只统计，不写回")
-    args = parser.parse_args()
+    args = maintenance_args(parser)
 
     activities = load_activities()
     participations = load_participations()
@@ -68,7 +67,7 @@ def main() -> int:
         "enriched": 0,
         "enrich_failed": [],
         "final_count": 0,
-        "dry_run": args.dry_run,
+        "dry_run": not args.apply,
     }
 
     kept: list[dict] = []
@@ -151,13 +150,9 @@ def main() -> int:
     summary["final_count"] = len(kept)
     summary["finished_at"] = int(time.time())
 
-    if args.dry_run:
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
-        return 0
-
-    replace_all_activities(kept)
-    if charging_ids or dead_ids:
-        purge_dynamic_ids([*charging_ids, *dead_ids])
+    summary["target_ids"] = sorted(charging_ids + dead_ids)
+    if args.apply:
+        replace_all_activities(kept)
 
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if not summary["enrich_failed"] else 1

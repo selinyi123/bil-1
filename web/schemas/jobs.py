@@ -51,15 +51,19 @@ class _ParticipateTripleParams(BaseModel):
     sort: str | None = None
     order: str | None = None
     from_auto: bool | None = None
+    expected_dynamic_ids: list[str] | None = Field(default=None, min_length=1, max_length=3)
 
 
 class _ClearFollowsParams(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
 
-    max_days: int | None = Field(default=None, ge=1, le=365)
-    delete_dynamic: bool | None = None
+    max_days: int = Field(default=30, strict=True, ge=1, le=365)
+    delete_dynamic: bool = Field(default=True, strict=True)
+    unfollow: bool = Field(default=True, strict=True)
     white_list: str | None = None
-    dry_run: bool | None = None
+    expected_partition: str | None = Field(default=None, min_length=1)
+    dry_run: bool = Field(default=True, strict=True)
+    preview_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class _CheckPrizeParams(BaseModel):
@@ -87,10 +91,15 @@ _PARAM_MODELS: dict[str, type[BaseModel]] = {
 }
 
 
+def reject_participation_preview(action: str, params: dict[str, Any]) -> None:
+    if action in {"participate", "participate_triple"} and ("dry_run" in params or "dryRun" in params):
+        raise AppError(ErrorCode.VALIDATION_ERROR, "参与不支持 dry_run 预演，未执行任何参与操作")
+
+
 def validate_job_params(action: str, params: dict[str, Any] | None) -> dict[str, Any]:
     """按 action 校验并规范化 JobRequest.params。
 
-    已知 action 用对应 Pydantic 模型校验（extra 字段保留透传）；
+    已知 action 用对应 Pydantic 模型校验，清理拒绝未声明的字段；
     未知 action 直接透传，由上层 ALLOWED_JOB_ACTIONS 决定是否拒绝。
     校验失败抛 AppError(ErrorCode.VALIDATION_ERROR)，消息含具体字段。
     """
@@ -98,6 +107,7 @@ def validate_job_params(action: str, params: dict[str, Any] | None) -> dict[str,
     if model is None:
         return dict(params or {})
     raw = params if isinstance(params, dict) else {}
+    reject_participation_preview(action, raw)
     if "account_uid" in raw:
         raise AppError(
             ErrorCode.VALIDATION_ERROR,
@@ -116,6 +126,8 @@ def validate_job_params(action: str, params: dict[str, Any] | None) -> dict[str,
                 f"参数 {field_name} 无效：{reason}",
             ) from exc
         raise AppError(ErrorCode.VALIDATION_ERROR, "请求参数无效") from exc
+    if isinstance(validated, _ClearFollowsParams) and not (validated.delete_dynamic or validated.unfollow):
+        raise AppError(ErrorCode.VALIDATION_ERROR, "请至少选择一项清理操作")
     base = validated.model_dump(exclude_none=True)
     extra = dict(validated.model_extra or {})
     return {**base, **extra}
@@ -126,6 +138,7 @@ class JobRequest(BaseModel):
 
     action: str
     params: dict[str, Any] | None = None
+    expected_uid: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
 
 
 class JobStatusOut(BaseModel):
@@ -145,6 +158,8 @@ class JobStatusOut(BaseModel):
     progress_step: int = 0
     progress_total: int = 0
     progress_message: str = ""
+    error_kind: str | None = None
+    attention: str = ""
 
 
 class JobStartOut(BaseModel):
@@ -152,3 +167,7 @@ class JobStartOut(BaseModel):
 
     ok: bool = True
     job: JobStatusOut = Field(default_factory=JobStatusOut)
+
+
+class JobSubmissionOut(JobStartOut):
+    preview_id: str | None = Field(default=None, description="仅发起清理预演时返回，完整预演成功后可在原页面确认一次。")

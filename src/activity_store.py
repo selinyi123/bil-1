@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from sqlalchemy import delete, func
-from sqlmodel import col, select
+from sqlmodel import select
 
 from src.db.activity_codec import activity_dict_to_row, row_to_activity_dict
 from src.db.models import ActivityRow
@@ -139,12 +140,26 @@ def derive_payload_for_read(payload: dict[str, Any], *, now: int | None = None) 
     return payload
 
 
+def iter_activity_rows(*, derive_end: bool = False) -> Iterator[tuple[dict[str, Any], int]]:
+    """一次 SELECT 读取一致快照。控制台按行派生过期状态，跳过业务无关的全库计数。"""
+    table = ActivityRow.__table__
+    now = int(time.time())
+    with session_scope() as session:
+        rows = session.connection().execute(table.select().order_by(table.c.dynamic_id))
+        for row in rows.mappings():
+            item = row_to_activity_dict(row)
+            if derive_end:
+                _normalize_ended_by_time(item, now=now)
+            yield item, int(row["updated_at"] or 0)
+
+
 def _load_payload_unlocked() -> dict[str, Any]:
     """纯读当前活动库：不 seed、不改 ended、不 upsert、不更新 updated_at。"""
-    with session_scope() as session:
-        rows = session.exec(select(ActivityRow).order_by(col(ActivityRow.dynamic_id))).all()
-        max_updated = max((int(row.updated_at or 0) for row in rows), default=0)
-        activities = [row_to_activity_dict(row) for row in rows]
+    activities = []
+    max_updated = 0
+    for item, updated_at in iter_activity_rows():
+        max_updated = max(max_updated, updated_at)
+        activities.append(item)
     payload = _empty_payload()
     payload["activities"] = activities
     payload["updated_at"] = max_updated

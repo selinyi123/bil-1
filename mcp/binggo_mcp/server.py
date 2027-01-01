@@ -8,20 +8,25 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.utilities.types import Image
+try:
+    from mcp.server.mcpserver import Image, MCPServer
+except ModuleNotFoundError as exc:
+    if exc.name != "mcp.server.mcpserver":
+        raise
+    from mcp.server.fastmcp import FastMCP as MCPServer, Image
 
 from binggo_mcp.client import BinggoApiError, BinggoClient, as_tool_text
 from binggo_mcp.instructions import INSTRUCTIONS
 from binggo_mcp.jobs import (
     cancel_login_only,
-    get_current_job,
+    get_job,
+    login_qr,
     run_job_to_terminal,
     start_login_until_qrcode,
 )
 from binggo_mcp.serial import with_serial_lock
 
-mcp = FastMCP(
+mcp = MCPServer(
     "binggo",
     instructions=INSTRUCTIONS,
 )
@@ -207,14 +212,14 @@ async def triple_targets_get(
 
 @mcp.tool()
 @with_serial_lock
-async def job_get() -> str:
+async def job_get(job_id: int | None = None) -> str:
     """读取当前 Job 状态/进度/结果（对应顶部进度条与结果横幅）。
 
-    登录流程中串行轮询本工具查看 login_phase 与 state。
+    登录流程中传入启动回执的 job_id 查看 login_phase 与 state。省略时读取当前任务。
     其它 job_* 工具会等到终态才返回，一般不必中途轮询；若需看日志用 job_logs_get。
     """
     try:
-        return as_tool_text(await get_current_job(_api()))
+        return as_tool_text(await get_job(_api(), job_id))
     except Exception as exc:
         return _err(exc)
 
@@ -250,20 +255,21 @@ async def auto_status_get() -> str:
         return _err(exc)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @with_serial_lock
-async def account_login_qrcode() -> list[Any]:
+async def account_login_qrcode(job_id: int | None = None) -> list[Any]:
     """获取当前登录二维码 PNG（对应扫码弹窗中的图）。
 
     须已在登录流程中（通常先 account_login）。返回图片 + 简短 job 元数据。
     二维码刷新后再次调用本工具取新图并展示给用户。码尚未生成时会报错。
     """
     try:
-        job = await get_current_job(_api())
-        png = await _api().get_bytes("/api/login/qrcode")
+        job = await get_job(_api(), job_id)
+        png = await login_qr(_api(), job)
         meta = {
             "message": "请使用哔哩哔哩 App 扫码",
             "job": {
+                "id": job.get("id"),
                 "state": job.get("state"),
                 "action": job.get("action"),
                 "message": job.get("message"),
@@ -278,7 +284,7 @@ async def account_login_qrcode() -> list[Any]:
 # ----- Account actions -----
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @with_serial_lock
 async def account_login() -> list[Any]:
     """扫码登录（对应侧栏「扫码登录」/重新扫码）。
@@ -293,7 +299,7 @@ async def account_login() -> list[Any]:
         meta = {
             "message": (
                 "二维码已生成，请扫码并在手机上确认。"
-                "登录任务仍在进行：请串行调用 job_get 查看 login_phase；"
+                "请将 job.id 作为 job_id 传给后续工具。串行调用 job_get 查看 login_phase；"
                 "若二维码刷新请调用 account_login_qrcode；"
                 "取消请调用 account_login_cancel（等同关闭扫码弹窗）。"
             ),
@@ -306,13 +312,13 @@ async def account_login() -> list[Any]:
 
 @mcp.tool()
 @with_serial_lock
-async def account_login_cancel() -> str:
+async def account_login_cancel(job_id: int | None = None) -> str:
     """关闭扫码/取消进行中的登录（对应扫码弹窗 ×）。
 
     仅当当前 Job 为 login 时有效。这不是通用「取消任务」按钮，不能取消抽奖/更新类 Job。
     """
     try:
-        return as_tool_text(await cancel_login_only(_api()))
+        return as_tool_text(await cancel_login_only(_api(), job_id))
     except Exception as exc:
         return _err(exc)
 

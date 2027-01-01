@@ -4,8 +4,9 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from sqlmodel import col, select
+from sqlmodel import Session, col, select
 
+from src.db.cleanup_ownership import record_ownership
 from src.db.json_cols import dumps_json, loads_json
 from src.db.models import ParticipationActionRow
 from src.db.session import session_scope
@@ -74,31 +75,33 @@ def load_action_entries_for_uid(uid: str | None = None) -> list[dict]:
         return entries
 
 
-def append_action_record_unlocked(record: ParticipationActionRecord) -> None:
-    uid = participation_uid()
-    with session_scope() as session:
-        session.add(
-            ParticipationActionRow(
-                uid=uid,
-                recorded_at=int(record.recorded_at),
-                dynamic_id=str(record.dynamic_id or ""),
-                lottery_type=str(record.lottery_type or ""),
-                status=str(record.status or ""),
-                message=str(record.message or ""),
-                action_text=str(record.action_text or ""),
-                actions_json=dumps_json(record.actions or []),
-                context_snapshot_json=dumps_json(record.context_snapshot or {}),
-            )
-        )
-        session.flush()
-        rows = session.exec(
-            select(ParticipationActionRow)
-            .where(ParticipationActionRow.uid == uid)
-            .order_by(col(ParticipationActionRow.recorded_at).desc(), col(ParticipationActionRow.id).desc())
-        ).all()
-        for stale in rows[_MAX_ENTRIES_PER_UID:]:
-            session.delete(stale)
+def store_action_record(session: Session, uid: str, record: ParticipationActionRecord) -> None:
+    dynamic_id = str(record.dynamic_id or "").strip()
+    session.add(ParticipationActionRow(
+        uid=uid,
+        recorded_at=int(record.recorded_at),
+        dynamic_id=dynamic_id,
+        lottery_type=str(record.lottery_type or ""),
+        status=str(record.status or ""),
+        message=str(record.message or ""),
+        action_text=str(record.action_text or ""),
+        actions_json=dumps_json(record.actions or []),
+        context_snapshot_json=dumps_json(record.context_snapshot or {}),
+    ))
+    record_ownership(session, uid, dynamic_id, record.actions or [])
+    stale = session.exec(
+        select(ParticipationActionRow)
+        .where(ParticipationActionRow.uid == uid)
+        .order_by(col(ParticipationActionRow.recorded_at).desc(), col(ParticipationActionRow.id).desc())
+        .offset(_MAX_ENTRIES_PER_UID)
+    )
+    for row in stale:
+        session.delete(row)
 
+
+def append_action_record_unlocked(record: ParticipationActionRecord) -> None:
+    with session_scope() as session:
+        store_action_record(session, participation_uid(), record)
 
 def append_action_record(record: ParticipationActionRecord) -> None:
     with user_data_thread_lock():

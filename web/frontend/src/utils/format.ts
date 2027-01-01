@@ -7,6 +7,18 @@ import { ACTION_LABELS, PARTICIPATE_STEP_LABELS } from "../dom";
 import { calcJobProgressPercent, parseTripleProgressLanes, participateProgressLabels, summarizeTripleProgressLanes } from "../jobs/index";
 import { escapeHtml, sanitizeUserText } from "../utils/text";
 
+export const jobStateLabels: Record<string, string> = {
+  idle: "空闲", running: "运行中", success: "已完成", cancelled: "已取消", error: "失败",
+  partial: "部分完成", interrupted: "已中断", unknown: "待核实", incomplete: "记录不全",
+};
+
+export function jobTone(status: string) {
+  if (status === "partial" || status === "unknown" || status === "incomplete") return "warning";
+  if (status === "interrupted" || status === "error") return "error";
+  if (status === "running" || status === "success") return status;
+  return "idle";
+}
+
 export function lotteryTypeTone(type: string) {
   const text = String(type || "");
   if (text.includes("互动")) return "interact";
@@ -75,7 +87,7 @@ export function formatToastDetail(job: JobStatus | null) {
 export interface LastParticipation {
   status?: string;
   message?: string;
-  actions?: Array<{ action?: string; ok?: boolean }>;
+  actions?: Array<{ action?: string; ok?: boolean; extra?: { outcome_unknown?: boolean } }>;
 }
 
 export function formatLastParticipation(last: LastParticipation | null | undefined) {
@@ -84,6 +96,9 @@ export function formatLastParticipation(last: LastParticipation | null | undefin
   const message = last.message || "";
   if (status === "joined") return message || "参与成功";
   if (status === "failed") {
+    if (last.actions?.some((step) => step.extra?.outcome_unknown)) {
+      return "操作结果待核实，请先到 B 站确认";
+    }
     const failed = (last.actions || []).filter((item) => item && item.ok === false);
     if (failed.length) {
       const labels = failed.map((item) => ACTION_LABELS[item.action as keyof typeof ACTION_LABELS] || item.action).join("、");
@@ -177,10 +192,11 @@ export function formatFilterSummary(payload: { total?: number | string; page?: n
   const page = Number(payload.page) || 1;
   const pages = Math.max(1, Number(payload.pages) || 1);
   const filters = [];
-  const { q, type, status, drawWindow, sort, order } = state.filters;
+  const { q, type, status, draw, drawWindow, sort, order } = state.filters;
   if (q) filters.push(`关键词「${escapeHtml(q)}」`);
   if (type) filters.push(escapeHtml(type));
   if (status) filters.push(escapeHtml(status));
+  if (draw === "active") filters.push("进行中");
   if (drawWindow === "soon") filters.push("即将开奖");
   if (sort === "heat") filters.push(order === "asc" ? "热度升序" : "热度降序");
   const filterText = filters.length ? `（${filters.join(" · ")}）` : "";

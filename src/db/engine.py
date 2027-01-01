@@ -31,7 +31,7 @@ def get_engine():
     并发首次调用时重复建引擎或重建竞态。
     """
     global _engine, _engine_db_path
-    path = db_path().resolve()
+    path = db_path().absolute()
     with _engine_lock:
         if _engine is not None and _engine_db_path is not None and _engine_db_path != path:
             _engine.dispose()
@@ -49,12 +49,11 @@ def get_engine():
             @event.listens_for(_engine, "connect")
             def _on_connect(dbapi_conn, _connection_record) -> None:  # type: ignore[no-untyped-def]
                 cursor = dbapi_conn.cursor()
-                cursor.execute("PRAGMA journal_mode=WAL")
                 cursor.execute("PRAGMA busy_timeout=5000")
                 cursor.execute("PRAGMA foreign_keys=ON")
                 cursor.close()
 
-    return _engine
+        return _engine
 
 
 def reset_engine_for_tests() -> None:

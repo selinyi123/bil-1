@@ -9,6 +9,52 @@ COOKIE_A = "SESSDATA=a1; bili_jct=jc1; DedeUserID=1001; DedeUserID__ckMd5=x"
 COOKIE_B = "SESSDATA=b2; bili_jct=jc2; DedeUserID=1002; DedeUserID__ckMd5=y"
 
 
+def test_corrupt_legacy_cookie_is_not_adopted_or_rewritten(isolated_home, monkeypatch) -> None:
+    from src.bilibili_client import _load_cookie_string
+    from web.account_service import has_login_cookie
+
+    monkeypatch.delenv("BILI_COOKIE", raising=False)
+    original = COOKIE_A.encode() + b"\xff"
+    app_paths.cookie_file().write_bytes(original)
+    assert account_pool.ensure_legacy_account() is None
+    assert not account_pool.list_accounts()
+    assert _load_cookie_string() is None
+    assert not has_login_cookie()
+    assert app_paths.cookie_file().read_bytes() == original
+
+
+def test_switch_refuses_wrong_or_corrupt_pool_identity(isolated_home, monkeypatch) -> None:
+    from src.config_health import run_config_health_checks
+
+    monkeypatch.delenv("BILI_COOKIE", raising=False)
+    account_pool.register_login_cookie(COOKIE_A)
+    for content in [COOKIE_A.encode(), COOKIE_B.encode() + b"\xff"]:
+        app_paths.account_cookie_file(1002).write_bytes(content)
+        assert not account_pool.set_active(1002)
+        assert account_pool.get_active_uid() == 1001
+        assert app_paths.cookie_file().read_text(encoding="utf-8") == COOKIE_A
+    assert account_pool.read_account_cookie(1002) is None
+    assert "account_cookie_invalid" in {f.code for f in run_config_health_checks().findings}
+    app_paths.active_uid_file().write_bytes(b"\xff")
+    assert account_pool.get_active_uid() == 1001
+
+
+def test_failed_switch_restores_exact_previous_file(isolated_home, monkeypatch) -> None:
+    monkeypatch.delenv("BILI_COOKIE", raising=False)
+    account_pool.register_login_cookie(COOKIE_A)
+    account_pool.register_login_cookie(COOKIE_B)
+    raw = b"\xff\n\r\n"
+    app_paths.cookie_file().write_bytes(raw)
+
+    def fail(uid):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(account_pool, "_write_active_locked", fail)
+    assert not account_pool.set_active(1001)
+    assert app_paths.cookie_file().read_bytes() == raw
+    assert account_pool.get_active_uid() == 1002
+
+
 def test_register_login_cookie_materializes_active(isolated_home) -> None:
     uid = account_pool.register_login_cookie(COOKIE_A)
     assert uid == 1001

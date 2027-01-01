@@ -1,7 +1,7 @@
 """中奖深检（源自 LAS lib/check.js isMe）。
 
 对 @我 / 回复 / 私信三类未读消息做关键词判定（`~` 前缀=黑名单、普通=白名单、
-优先级递增，命中即判为"可能中奖"），命中则推送通知；私信判定后标记已读避免重复提醒。
+优先级递增，命中即判为"可能中奖"）。仅在完整扫描且通知确认送达后标记命中私信已读。
 
 关键词默认值与覆盖：`config/notify.json` 顶层 `"keywords": [...]`。
 - 未提供 / null：使用 DEFAULT_KEYWORDS；
@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import httpx
+
 from src.bilibili_client import BilibiliClient
 from src.message_api import (
     fetch_dm_messages,
@@ -19,15 +21,30 @@ from src.message_api import (
     list_feed,
     mark_dm_read,
 )
-from src.message_types import MessageEntry, MessageType
-from src.notify import send_notify
+from src.message_types import DmSession, MessageEntry, MessageType
+from src.notify import load_notify_config, send_notify, validate_notify_channels
 
 DEFAULT_KEYWORDS = [
-    "~预约成功|预约主题|预约已成功",
     "中奖|恭喜|获得|幸运|抽中|奖品|填写地址|核对信息",
+    "~预约成功|预约主题|预约已成功",
 ]
 
-_DEFAULT_DM_LIMIT = 30
+_DM_LIMIT = 20
+_READ_ERRORS = (RuntimeError, httpx.HTTPError, ValueError, TypeError, AttributeError, OverflowError)
+
+
+def notify_keywords(config: dict) -> list[str]:
+    patterns = config.get("keywords")
+    if patterns is None:
+        return DEFAULT_KEYWORDS
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        raise ValueError("中奖关键词应为字符串列表")
+    return patterns
+
+
+def validate_notify_settings(config: dict) -> None:
+    notify_keywords(config)
+    validate_notify_channels(config)
 
 
 def judge_keywords(text: str, patterns: list[str] | None = None) -> bool:
@@ -58,7 +75,7 @@ def judge_keywords(text: str, patterns: list[str] | None = None) -> bool:
 
 def _entry_lines(entries: list[MessageEntry]) -> list[str]:
     lines: list[str] = []
-    for entry in entries[:10]:
+    for entry in entries:
         line = f"- {entry.talker_name or entry.talker_id}: {entry.text or entry.title}"
         if entry.title and entry.text:
             line = f"- {entry.talker_name or entry.talker_id} [{entry.title}]: {entry.text}"
@@ -105,6 +122,20 @@ def _account_label(account_uid: int | None) -> str:
     return f"{name}（UID {account_uid}）" if name else f"UID {account_uid}"
 
 
+def _ack_seqno(session: DmSession, messages: list[MessageEntry]) -> int:
+    """仅确认完整覆盖会话快照的连续来信，防止未读窗口被新消息或自己发出的消息挤占。"""
+    if len(messages) != session.unread_count or not messages or session.talker_id <= 0:
+        return 0
+    last_msg = session.raw.get("last_msg") or {}
+    end = session.raw.get("last_msg_seqno") or last_msg.get("msg_seqno")
+    if type(end) not in (int, str) or not str(end).isdecimal() or int(end) < len(messages):
+        return 0
+    end = int(end)
+    expected = {str(i) for i in range(end - len(messages) + 1, end + 1)}
+    seqs = {str(m.raw.get("msg_seqno")) for m in messages}
+    return end if seqs == expected else 0
+
+
 def check_prize_draw(
     client: BilibiliClient,
     *,
@@ -113,6 +144,7 @@ def check_prize_draw(
     max_dm_sessions: int = 20,
     push: bool = True,
     account_uid: int | None = None,
+    config: dict | None = None,
 ) -> dict[str, Any]:
     """执行中奖深检。
 
@@ -122,89 +154,74 @@ def check_prize_draw(
     - delivered：是否至少一个通知渠道确认送达（不再"调用了 send_notify 就算成功"）
     - acknowledged：私信是否已被标记已读（仅在确认送达后才标记，避免吞掉中奖提醒）
     """
-    patterns = keywords if keywords is not None else DEFAULT_KEYWORDS
-    results: dict[str, Any] = {"at": [], "reply": [], "dm": []}
+    if config is None:
+        config = load_notify_config(account_uid)
+    patterns = notify_keywords(config) if keywords is None else keywords
+    failed: list[str] = []
+    results: dict[str, Any] = {"at": [], "reply": [], "dm": [], "failed_sources": failed}
+    for kind in (MessageType.AT, MessageType.REPLY):
+        try:
+            entries, _ = list_feed(client, kind)
+            results[kind.value] = [
+                entry for entry in entries[:max_reply_entries] if judge_keywords(entry.text or entry.title, patterns)
+            ]
+        except _READ_ERRORS:
+            failed.append(kind.value)
 
-    # @ 我的（直接命中关键词判定）
-    try:
-        entries, _ = list_feed(client, MessageType.AT)
-        results["at"] = [
-            entry for entry in entries[:max_reply_entries] if judge_keywords(entry.text or entry.title, patterns)
-        ]
-    except RuntimeError:
-        results["at"] = []
-
-    # 回复我的（关键词判定）
-    try:
-        entries, _ = list_feed(client, MessageType.REPLY)
-        results["reply"] = [
-            entry for entry in entries[:max_reply_entries] if judge_keywords(entry.text or entry.title, patterns)
-        ]
-    except RuntimeError:
-        results["reply"] = []
-
-    # 私信（未读会话拉取 + 判定；标记已读推迟到确认送达之后，见下方）
-    dm_hits: list[dict[str, Any]] = []
-    dm_pending_ack: list[tuple[int, int]] = []  # (talker_id, seqno)
+    pending: list[tuple[int, int]] = []
+    incomplete = unread = failed_reads = 0
     try:
         sessions = list_dm_sessions(client, size=max_dm_sessions)
-        for session in sessions:
-            if session.unread_count <= 0:
-                continue
-            try:
-                messages = fetch_dm_messages(
-                    client,
-                    session.talker_id,
-                    session_type=1,
-                    size=min(session.unread_count, 20),
-                )
-            except RuntimeError:
-                continue
-            hits = [
-                entry
-                for entry in messages
-                if judge_keywords(entry.text or entry.title, patterns)
-            ]
-            if hits:
-                dm_hits.append(
-                    {
-                        "talker_id": session.talker_id,
-                        "talker_name": session.talker_name,
-                        "entries": hits,
-                    }
-                )
-                seqno = int(session.raw.get("last_msg_seqno") or 0) if session.raw else 0
-                dm_pending_ack.append((session.talker_id, seqno))
-    except RuntimeError:
-        pass
-    results["dm"] = dm_hits
+    except _READ_ERRORS:
+        failed.append("dm")
+        sessions = []
+    for session in sessions:
+        if session.unread_count <= 0:
+            continue
+        unread += 1
+        try:
+            messages = fetch_dm_messages(
+                client, session.talker_id, session_type=1, size=min(session.unread_count, _DM_LIMIT),
+            )
+            incoming = [m for m in messages if str(m.raw.get("sender_uid")) == str(session.talker_id)]
+            seqno = _ack_seqno(session, incoming)
+        except _READ_ERRORS:
+            failed_reads += 1
+            incomplete += 1
+            continue
+        if not seqno:
+            incomplete += 1
+        hits = [m for m in incoming if judge_keywords(m.text or m.title, patterns)]
+        if hits:
+            results["dm"].append({
+                "talker_id": session.talker_id, "talker_name": session.talker_name, "entries": hits,
+            })
+            if seqno:
+                pending.append((session.talker_id, seqno))
+    if unread and failed_reads == unread:
+        failed.append("dm")
 
-    total = len(results["at"]) + len(results["reply"]) + sum(len(item.get("entries") or []) for item in dm_hits)
-    results["total"] = total
-
-    delivered = False
-    acknowledged = False
+    total = len(results["at"]) + len(results["reply"]) + sum(len(item["entries"]) for item in results["dm"])
     send_result: dict[str, Any] = {"sent": [], "skipped": []}
-    if push and total > 0:
+    if push and total:
         desp = _build_desp(results)
         label = _account_label(account_uid)
         title = f"Binggo：{label} 可能中奖了" if label else "Binggo：账号可能中奖了"
         if label:
             desp = f"账号：{label}\n\n{desp}"
-        send_result = send_notify(title, desp)
-        # 送达确认：至少一个渠道被 provider 确认成功才视为已送达。
-        # 未送达（全部渠道失败 / push=False）时**不标记私信已读**，
-        # 保留未读状态供下次扫描继续提醒（修复：此前送达前就 mark read 会吞掉中奖提醒）。
-        delivered = bool(send_result.get("sent"))
-        if delivered and dm_pending_ack:
-            ack_ok = True
-            for talker_id, seqno in dm_pending_ack:
-                # mark_dm_read 失败返回 False（不抛异常），必须检查返回值
-                if not mark_dm_read(client, talker_id, seqno=seqno):
-                    ack_ok = False
-            acknowledged = ack_ok
-    results["pushed"] = delivered
-    results["delivered"] = delivered
-    results["acknowledged"] = acknowledged
-    results["send_result"] = send_result
+        send_result = send_notify(title, desp, config=config)
+
+    delivered = bool(send_result.get("sent"))
+    ack_failed = 0
+    if delivered:
+        for talker_id, seqno in pending:
+            if not mark_dm_read(client, talker_id, seqno=seqno):
+                ack_failed += 1
+    results.update(
+        total=total, pushed=delivered, delivered=delivered, send_result=send_result,
+        partial=bool(failed or incomplete), dm_incomplete=incomplete,
+        delivery_unconfirmed=bool(push and total and not delivered),
+        ack_required=bool(pending), ack_failed=ack_failed,
+        acknowledged=delivered and bool(pending) and not ack_failed and len(pending) == len(results["dm"]),
+    )
     return results

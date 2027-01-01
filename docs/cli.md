@@ -13,6 +13,12 @@
 | `maintain_local_activities.py` | 改写活动库 |
 | `purge_all_dead_links.py` | 从活动库删除失效动态 |
 | `rollback_ds_containers.py` | 回退数据源 checkpoint |
+| `rebuild_all_activity_details.py` | 重抓并覆盖详情，移除失效活动 |
+
+上表后四个维护命令默认预览，显式传入完整的 `--apply` 才修改本地共享库。
+运行前核对输出中的数据目录和目标 ID。预览仍占用写者锁，检查失效链接和来源时会读取平台。
+重抓详情的预览只列出候选 ID，实际操作中遇到的失效记录无法预先确定。
+回退会在取齐七个目标后一次写入。维护命令要求已有当前版本的数据库。
 
 **拿不到锁时的行为**：立即打印 `已有写任务正在运行，请稍后再试。` 到 stderr，
 并以**退出码 2** 退出。**不阻塞等待**——`refresh_all` 可能跑几十分钟，
@@ -27,8 +33,7 @@
 > 只读命令（`check_ds.py`、`check_messages.py` 等）不加锁，随时可跑。
 
 > **锁的覆盖范围**：仲裁的是任务级写者（JobRunner 任务 + 上表 CLI）。
-> Web 控制台的 GET 路径仍有维护性写入（刷新过期活动、首次 seed 等）不受本锁仲裁，
-> 它们靠 SQLite 事务保证不损坏数据。持有本锁不代表"数据库此刻不会被改"。
+> 活动过期状态在读时推导，首次数据初始化在启动时完成。持有本锁不会阻止其他读请求。
 > 建不出锁文件时（只读目录、权限错误等）视为**获取失败**，不会放行。
 
 ## 总览
@@ -40,8 +45,21 @@ python scripts/classify_links.py # 活动链接抽奖类型分类
 python scripts/fetch_activity_info.py # 抽奖活动信息拉取
 python scripts/participate.py # 参与活动（互动/转发/预约）
 python scripts/run_dashboard.py # 本地 Web 控制台
+python scripts/db_backups.py # 列出本机数据库快照
 ```
 
+## `db_backups.py`
+
+在源码根目录运行，使用与控制台相同的用户目录。若之前指定了 `BINGGO_HOME`，请指向原来的用户目录。源码版默认使用仓库根目录。命令不会启动控制台、初始化工作库或读取登录凭据。
+
+```bash
+python scripts/db_backups.py
+python scripts/db_backups.py --rehearse "列表中的完整 id"
+```
+
+第一条按新到旧列出快照的编号、类型、版本、时间和字节数。列表只核对文件属性，不能证明内容可用。第二条在临时副本里核对校验值、完整性和外键，按当前版本升级，再重新打开副本并输出核对结果。请使用完整编号，控制台显示的六位尾号仅供辨认。
+
+命令成功返回 0，演练失败返回 1，参数错误返回 2。原工作库丢失时仍可演练。没有覆盖、下载、重放任务或自动删除快照的选项。
 
 ## `bili_login.py`
 
@@ -120,7 +138,9 @@ python scripts/fetch_activity_info.py --force
 python scripts/participate.py 1208931614786060297
 ```
 
-**功能**：根据 `enriched_latest.json` 自动识别活动类型。互动/转发类依次执行五项操作（点赞 → 关注 → 收藏 → 转发 → 评论），预约类执行预约点击；已完成项会跳过，避免重复点击取消状态。参与成功后自动更新 `enriched_latest.json`、`data/participations.json` 与 `data/participation_actions.json`。
+命令从本机活动库识别类型，会实际执行参与。互动和转发依次检查点赞、关注、收藏、转发和评论，预约依次检查关注和预约。已满足的步骤会跳过。
+
+命令输出 JSON。退出码 0 表示 `status=joined`，仍须核对 `receipt_incomplete`。若为真，SQLite 参与记录保存未确认，请保留输出并按 `actions` 核实平台结果。平台回执未知的步骤带 `extra.outcome_unknown`。请勿直接重跑参与命令。
 
 ## `run_dashboard.py`
 

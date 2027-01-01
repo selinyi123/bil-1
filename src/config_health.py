@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import stat
-import sys
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -12,7 +10,8 @@ from src.app_logging import get_logger
 from src.app_paths import __version__, platform_label, runtime_label, user_home
 from src.config_validate import cookie_has_dede_user_id, cookie_missing_hard_fields
 from src.dashboard_server import DASHBOARD_HOST, get_dashboard_port
-from src.secrets_inventory import secret_filenames_csv
+from src.secrets_inventory import secret_file_paths, secret_filenames_csv
+from src.secure_files import private_permissions
 
 logger = get_logger("config")
 
@@ -44,22 +43,15 @@ class HealthReport:
         return asdict(self)
 
 
-def _perms_too_open(path: Any) -> bool:
-    if sys.platform == "win32":
-        return False
-    try:
-        mode = path.stat().st_mode
-    except OSError:
-        # 检查不了不等于没问题：按"疑似过宽"上报，避免漏报密钥暴露。
-        return True
-    return bool(mode & (stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH))
-
-
 def run_config_health_checks() -> HealthReport:
     from src import app_paths
+    from src.account_context import parse_cookie_uid
+    from src.account_pool import read_cookie_file
+    from src.config_files import read_config_file
 
     findings: list[HealthFinding] = []
     cookie_path = app_paths.cookie_file()
+    accounts_dir = app_paths.accounts_dir()
     llm_path = app_paths.llm_env_file()
 
     if os.environ.get("BILI_COOKIE", "").strip():
@@ -81,39 +73,50 @@ def run_config_health_checks() -> HealthReport:
             )
         )
 
-    if sys.platform == "win32":
-        # harden_file_permissions() 在 Windows 上是 no-op；如实告知，不假装已收紧。
-        for path in (cookie_path, llm_path):
-            if path.is_file():
-                findings.append(
-                    HealthFinding(
-                        code="secret_file_perms_unenforced",
-                        severity="info",
-                        message=f"Windows 平台未收紧密钥文件权限：{path.name}（同机其他用户可能可读）",
-                        path=str(path),
-                    )
+    for path in secret_file_paths():
+        if path.is_file() and not private_permissions(path):
+            findings.append(
+                HealthFinding(
+                    code="secret_file_perms",
+                    severity="warning",
+                    message=f"无法确认 {path.name} 仅当前用户可读写，请重新保存或检查文件权限",
+                    path=str(path),
                 )
-    else:
-        for path in (cookie_path, llm_path):
-            if path.is_file() and _perms_too_open(path):
-                findings.append(
-                    HealthFinding(
-                        code="secret_file_perms",
-                        severity="warning",
-                        message=f"密钥文件权限可能过宽：{path.name}",
-                        path=str(path),
-                    )
-                )
+            )
+        if path.parent == accounts_dir and path.suffix == ".txt" and path.stem.isdecimal():
+            uid = parse_cookie_uid(read_cookie_file(path) or "")
+            if uid is None or str(uid) != path.stem:
+                findings.append(HealthFinding(
+                    code="account_cookie_invalid", severity="warning",
+                    message=f"账号 {path.stem} 的登录文件不可读或身份不符，请重新扫码添加",
+                ))
+
+        prefix, _, name = path.name.partition(".")
+        account = path.parent == accounts_dir and prefix.isdecimal()
+        try:
+            if path.name == "notify.json" or (account and name == "notify.json"):
+                from src.draw_check import validate_notify_settings
+
+                validate_notify_settings(read_config_file("notify.json", int(prefix) if account else None) or {})
+            elif account and name == "participate_enhance.json":
+                from src.participate_enhance import account_enhance
+
+                account_enhance(int(prefix))
+        except ValueError:
+            findings.append(HealthFinding(
+                code="settings_invalid", severity="warning", path=str(path),
+                message=f"{path.name} 无法使用，请检查文件权限和配置内容" + ("，或在设置中恢复共享" if account else ""),
+            ))
 
     if cookie_path.is_file():
         try:
-            cookie_text = cookie_path.read_text(encoding="utf-8")
-        except OSError as exc:
+            cookie_text = cookie_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
             findings.append(
                 HealthFinding(
                     code="cookie_unreadable",
                     severity="warning",
-                    message=f"无法读取 cookies.txt：{exc}",
+                    message="无法读取 cookies.txt，请检查文件权限及 UTF-8 编码，或重新扫码登录",
                     path=str(cookie_path),
                 )
             )
@@ -147,21 +150,21 @@ def run_config_health_checks() -> HealthReport:
             base_raw = (raw.get("LLM_BASE_URL") or "").strip()
             if base_raw:
                 _resolve_base_url(base_raw)
-        except ValueError as exc:
-            findings.append(
-                HealthFinding(
-                    code="llm_env_invalid",
-                    severity="warning",
-                    message=f"llm.env 中的接口地址无效：{exc}",
-                    path=str(llm_path),
-                )
-            )
-        except OSError as exc:
+        except (OSError, UnicodeError):
             findings.append(
                 HealthFinding(
                     code="llm_env_unreadable",
                     severity="warning",
-                    message=f"无法读取 llm.env：{exc}",
+                    message="无法读取 llm.env，请检查文件权限及 UTF-8 编码",
+                    path=str(llm_path),
+                )
+            )
+        except ValueError:
+            findings.append(
+                HealthFinding(
+                    code="llm_env_invalid",
+                    severity="warning",
+                    message="llm.env 中的接口地址无效，请在设置中检查并重新保存",
                     path=str(llm_path),
                 )
             )

@@ -3,7 +3,7 @@
 
 #define AppName "Binggo"
 #define AppPublisher "bilibili_binggo"
-#define AppURL "https://github.com/luovicter-collab/bilibinggo"
+#define AppURL "https://github.com/selinyi123/bil-1"
 #define AppExeName "Binggo.exe"
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
@@ -25,12 +25,13 @@ OutputBaseFilename=Binggo-Setup-win64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=binggo.ico
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExeName}
 PrivilegesRequired=lowest
 AppMutex=Global\BilibiliBinggoDashboard
-CloseApplications=force
-RestartApplications=yes
+CloseApplications=no
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -50,26 +51,3 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-
-[Code]
-function KillBinggoProcesses(): Boolean;
-var
-  ResultCode: Integer;
-begin
-  { 结束主进程与 --serve 子进程，避免覆盖 Binggo.exe 时拒绝访问 (Win32 error 5) }
-  Exec('taskkill.exe', '/F /IM {#AppExeName} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(800);
-  Result := True;
-end;
-
-function InitializeSetup(): Boolean;
-begin
-  KillBinggoProcesses();
-  Result := True;
-end;
-
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-begin
-  KillBinggoProcesses();
-  Result := '';
-end;

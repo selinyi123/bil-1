@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from src.app_logging import get_logger
@@ -15,12 +16,16 @@ from src.account_context import (
 )
 from src.bilibili_auth import resolve_effective_uid
 from src.bilibili_login import LoginCancelledError
-from src.writer_lock import WriterLock
+from src.writer_lock import WriterLock, WriterLockBusy, writer_lock
 from src.job_store import (
+    compact_job_facts,
     finish_job,
     get_job,
     get_latest_job,
+    has_unknown_outcome,
     insert_running_job,
+    interrupted_cleanup,
+    job_attention,
     mark_interrupted_running,
     prune_old_jobs,
     truncate_log_summary,
@@ -29,8 +34,10 @@ from src.job_store import (
 from src.log_context import job_log_context
 from src.log_span import log_event
 from web.actions import TripleParticipateFailed, run_action
+from web.cleanup import CleanupPreview
 from web.event_hub import event_hub
-from web.user_messages import JOB_ACTION_LABELS, friendly_error, sanitize_log
+from src.log_redact import redact_obj
+from web.user_messages import JOB_ACTION_LABELS, format_participation_log, friendly_error, sanitize_log
 
 logger = get_logger("job")
 
@@ -58,7 +65,7 @@ JOB_IDENTITY_POLICY: dict[str, str] = {
     # check_prize 读 @/回复/私信并标记已读，是账号态动作；轮转要求凭据整任务冻结，
     # 否则它会按"当前活跃 cookie"去查别的号的私信（SPEC §4.7）
     "check_prize": IDENTITY_CONTEXT,
-    "clear_follows": IDENTITY_BOUND,
+    "clear_follows": IDENTITY_CONTEXT,
     "participate": IDENTITY_CONTEXT,
     "participate_triple": IDENTITY_CONTEXT,
 }
@@ -71,7 +78,7 @@ def job_identity_policy(action: str) -> str:
 
 def _publish_job_event(event: str, data: dict[str, Any]) -> None:
     try:
-        event_hub.publish(event, data)
+        event_hub.publish(event, redact_obj(data))
     except Exception:
         logger.exception("发布任务事件失败 event=%s", event)
 
@@ -109,6 +116,7 @@ class JobStatus:
     progress_step: int = 0
     progress_total: int = 0
     progress_message: str = ""
+    error_kind: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,7 +134,13 @@ class JobStatus:
             "progress_step": self.progress_step,
             "progress_total": self.progress_total,
             "progress_message": self.progress_message,
+            "error_kind": self.error_kind,
+            "attention": job_attention(self.state, self.result),
         }
+
+
+def _is_disk_full(exc: Exception) -> bool:
+    return getattr(getattr(exc, "orig", exc), "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
 
 
 def _is_cancel_exception(exc: BaseException) -> bool:
@@ -152,6 +166,8 @@ def _build_label(action: str, params: dict[str, Any]) -> str:
         label = f"{label} {params['dynamic_id']}"
     elif action == "refresh_source" and params.get("source_id"):
         label = f"{label} {params['source_id']}"
+    elif action == "clear_follows":
+        label = "执行清理" if params.get("dry_run") is False else "清理预演"
     return label
 
 
@@ -174,26 +190,12 @@ def _status_from_row(row: dict[str, Any]) -> JobStatus:
         progress_step=int(row.get("progress_step") or 0),
         progress_total=int(row.get("progress_total") or 0),
         progress_message=str(row.get("message") or ""),
+        error_kind=row.get("error_kind"),
     )
 
 
 def _copy_status(status: JobStatus) -> JobStatus:
-    return JobStatus(
-        id=status.id,
-        state=status.state,
-        action=status.action,
-        label=status.label,
-        source=status.source,
-        account_uid=status.account_uid,
-        started_at=status.started_at,
-        finished_at=status.finished_at,
-        message=status.message,
-        log=status.log,
-        result=dict(status.result) if isinstance(status.result, dict) else status.result,
-        progress_step=status.progress_step,
-        progress_total=status.progress_total,
-        progress_message=status.progress_message,
-    )
+    return replace(status, result=dict(status.result) if isinstance(status.result, dict) else status.result)
 
 
 def _append_memory_log(current: str, chunk: str) -> str:
@@ -209,35 +211,34 @@ class JobRunner:
         self._status = JobStatus()
         self._cancel_event: threading.Event | None = None
         self._last_db_flush_at = 0.0
-        self._recovered = False
         self._run_started_mono: float | None = None
         # 仅多账号轮转设置：决定凭据从账号池按 uid 取，还是从当前活跃 cookie 取
         self._capture_uid: int | None = None
+        self._cleanup_preview: CleanupPreview | None = None
 
     def recover_on_startup(self) -> None:
         """启动时：残留 running → interrupted；清理过期历史；加载最近快照。"""
         try:
-            marked = mark_interrupted_running()
-            pruned = prune_old_jobs()
+            with writer_lock(owner="web:recovery"):
+                marked = mark_interrupted_running()
+                pruned = prune_old_jobs()
+                latest = get_latest_job()
             if marked or pruned:
                 logger.info("任务恢复：interrupted=%s pruned=%s", marked, pruned)
+        except WriterLockBusy:
+            logger.info("其他写任务正在运行，暂不接管其任务记录")
+            return
         except Exception:
-            logger.exception("任务恢复写库失败")
-        latest = None
-        try:
-            latest = get_latest_job()
-        except Exception:
-            logger.exception("读取最近任务失败")
+            logger.exception("任务恢复失败")
+            return
         with self._lock:
             if self._status.state == "running" and self._status.id is not None:
                 # 已有进行中任务（极端：recover 被重复调用）则不覆盖
-                self._recovered = True
                 return
             if latest is not None and (
                 self._status.state == "idle" and not self._status.action
             ):
                 self._status = _status_from_row(latest)
-            self._recovered = True
 
     def get_status(self) -> JobStatus:
         with self._lock:
@@ -315,6 +316,8 @@ class JobRunner:
             self._capture_uid = capture_uid
 
         try:
+            # 只有持有独占写者锁时，才能确认旧的 running 行没有执行者。
+            mark_interrupted_running(message="上次任务未留下完整记录，请先核对实际结果。")
             job_id = insert_running_job(
                 action=action,
                 label=label,
@@ -409,14 +412,17 @@ class JobRunner:
                         started_at=now,
                         finished_at=int(time.time()),
                         message="任务线程启动失败",
+                        error_kind="internal",
                     )
                     self._cancel_event = None
             writer_lock.release()
             raise
         return job_id
 
-    def cancel(self) -> bool:
+    def cancel(self, expected_job_id: int | None = None) -> bool:
         with self._lock:
+            if expected_job_id is not None and self._status.id != expected_job_id:
+                return False
             if self._status.state != "running":
                 return False
             if self._cancel_event:
@@ -464,6 +470,7 @@ class JobRunner:
             label=current.label if current.id == job_id else "",
             source=current.source if current.id == job_id else "system",
             message="任务记录已丢失",
+            error_kind="interrupted",
             finished_at=int(time.time()),
         )
 
@@ -477,6 +484,7 @@ class JobRunner:
             qrcode_refreshed_at: int | None = None,
             login_phase: str | None = None,
             result_patch: dict[str, Any] | None = None,
+            require_saved: bool = False,
         ) -> None:
             should_flush = False
             flush_payload: dict[str, Any] | None = None
@@ -485,6 +493,8 @@ class JobRunner:
             log_chunk: str | None = None
             with self._lock:
                 if self._status.id != job_id or self._status.state != "running":
+                    if require_saved:
+                        raise OSError("任务已结束，无法继续保存进度")
                     return
                 prev_step = self._status.progress_step
                 prev_message = self._status.message
@@ -537,9 +547,9 @@ class JobRunner:
                         "total": self._status.progress_total,
                         "message": self._status.message,
                     }
-                    if result_delta:
+                    if result_delta and self._status.action != "clear_follows":
                         progress_event["result"] = result_delta
-                if step != prev_step or result_touch or login_touch or due:
+                if require_saved or step != prev_step or result_touch or login_touch or due:
                     should_flush = True
                     flush_payload = {
                         "step": self._status.progress_step,
@@ -554,7 +564,7 @@ class JobRunner:
                 _publish_job_event("job.log", {"id": job_id, "chunk": log_chunk})
             if should_flush and flush_payload is not None:
                 try:
-                    update_job_progress(
+                    saved = update_job_progress(
                         job_id,
                         step=int(flush_payload["step"]),
                         total=int(flush_payload["total"]),
@@ -562,10 +572,14 @@ class JobRunner:
                         log_summary=str(flush_payload["log"]),
                         result=flush_payload["result"],
                     )
+                    if require_saved and not saved:
+                        raise OSError("没有可写入的任务记录")
                     with self._lock:
                         if self._status.id == job_id:
                             self._last_db_flush_at = time.monotonic()
                 except Exception:
+                    if require_saved:
+                        raise OSError("无法保存任务进度") from None
                     logger.exception("任务进度写库失败 job_id=%s", job_id)
 
         return on_progress
@@ -580,6 +594,7 @@ class JobRunner:
         result: dict[str, Any] | None,
         error_kind: str | None,
         started_mono: float | None = None,
+        cleanup_preview: CleanupPreview | None = None,
     ) -> None:
         finished_at = int(time.time())
         with self._lock:
@@ -587,8 +602,6 @@ class JobRunner:
                 return
             progress_step = self._status.progress_step
             progress_total = self._status.progress_total
-            action_name = self._status.action
-            account_uid = self._status.account_uid
             # 任务终结即清空：它今天靠单任务槽保证不串号，但那是隐式依赖。
             # 将来多一个槽或多一条 resume 路径时，残留值的故障形态是
             # "请求静默地以上一个轮转账号的身份发出去"——正是身份策略要防的事。
@@ -596,43 +609,43 @@ class JobRunner:
             if progress_total:
                 progress_step = progress_total
 
-        db_ok = False
+        receipt: dict[str, Any] = dict(
+            state=state, message=message, log_summary=log, result=result, error_kind=error_kind,
+            progress_step=progress_step, progress_total=progress_total, finished_at=finished_at,
+        )
+        db_ok = compact = False
         try:
-            db_ok = bool(
-                finish_job(
-                    job_id,
-                    state=state,
-                    message=message,
-                    log_summary=log,
-                    result=result,
-                    error_kind=error_kind,
-                    progress_step=progress_step,
-                    progress_total=progress_total,
-                    finished_at=finished_at,
-                )
-            )
-        except Exception:
-            logger.exception("任务终态写库失败 job_id=%s state=%s", job_id, state)
+            db_ok = finish_job(job_id, **receipt)
+        except Exception as exc:
+            compact = _is_disk_full(exc)
+            # SQLite 异常可能包含整条回执和参数，日志只记类型。
+            logger.error("任务记录写入失败 job_id=%s type=%s", job_id, type(exc).__name__)
 
         if not db_ok:
-            # 仅当库内仍为 running 时补救，避免覆盖其它终态
             try:
                 row = get_job(job_id)
-                if row is not None and row.get("state") == "running":
-                    finish_job(
-                        job_id,
-                        state=state,
-                        message=message,
-                        log_summary=log,
-                        result=result,
-                        error_kind=error_kind,
-                        progress_step=progress_step,
-                        progress_total=progress_total,
-                        finished_at=finished_at,
-                    )
-                    db_ok = True
-            except Exception:
-                logger.exception("任务终态回写补救失败 job_id=%s", job_id)
+                if row and row["state"] == state:
+                    db_ok, compact = True, False
+                elif row and row["state"] == "running":
+                    if compact:
+                        flags = {"receipt_incomplete": True}
+                        if has_unknown_outcome(result or {}):
+                            flags["outcome_unknown"] = True
+                        facts = compact_job_facts(result or {})
+                        receipt.update(message="本机记录不完整。" + message[:100], log_summary="", result={**facts, **flags})
+                    try:
+                        db_ok = finish_job(job_id, **receipt)
+                    except Exception as retry_error:
+                        if not compact or not facts or not _is_disk_full(retry_error):
+                            raise
+                        receipt["result"] = flags
+                        db_ok = finish_job(job_id, **receipt)
+            except Exception as exc:
+                logger.error("任务记录仍未确认 job_id=%s type=%s", job_id, type(exc).__name__)
+
+        if not db_ok or compact:
+            result = {**(result or {}), "receipt_incomplete": True}
+            message = "本机记录不完整。" + message
 
         if db_ok:
             try:
@@ -643,7 +656,7 @@ class JobRunner:
         duration_ms: int | None = None
         if started_mono is not None:
             duration_ms = max(0, int((time.perf_counter() - started_mono) * 1000))
-        publish_terminal = False
+        terminal = None
         with self._lock:
             if self._run_started_mono is not None:
                 if duration_ms is None:
@@ -657,20 +670,13 @@ class JobRunner:
                 self._status.result = result
                 self._status.progress_step = progress_step
                 self._status.progress_total = progress_total
-                publish_terminal = True
-        if publish_terminal:
-            _publish_job_event(
-                "job.terminal",
-                {
-                    "id": job_id,
-                    "state": state,
-                    "action": action_name,
-                    "account_uid": account_uid,
-                    "message": message,
-                    "log": log,
-                    "result": result,
-                },
-            )
+                self._status.error_kind = error_kind
+                if (cleanup_preview and cleanup_preview.job_id == job_id and cleanup_preview.plan
+                        and state == "success" and not (result or {}).get("receipt_incomplete")):
+                    self._cleanup_preview = cleanup_preview
+                terminal = self._status.to_dict()
+        if terminal is not None:
+            _publish_job_event("job.terminal", terminal)
         # 已通过「本 job 仍为 running」守卫：即使内存槽已被替换，仍写 job.end 便于轨迹对齐
         log_event(
             logger,
@@ -696,6 +702,16 @@ class JobRunner:
             if writer_lock is not None:
                 writer_lock.release()
 
+    def _consume_cleanup_preview_locked(self, job_id: int, params: dict[str, Any]) -> CleanupPreview | None:
+        ref = params.get("preview_id")
+        if params.get("dry_run") is not False:
+            self._cleanup_preview = None
+            return CleanupPreview(ref, job_id) if ref else None
+        if not self._cleanup_preview or self._cleanup_preview.ref != ref:
+            return None
+        preview, self._cleanup_preview = self._cleanup_preview, None
+        return preview
+
     def _run_worker_body(
         self,
         job_id: int,
@@ -707,6 +723,7 @@ class JobRunner:
             job_source = str(self._status.source or "ui")
             account_uid = self._status.account_uid
             capture_uid = self._capture_uid
+            preview = self._consume_cleanup_preview_locked(job_id, params) if action == "clear_follows" else None
             started_mono = time.perf_counter()
             self._run_started_mono = started_mono
         with job_log_context(job_id=job_id, action=action, job_source=job_source):
@@ -747,6 +764,8 @@ class JobRunner:
                 }
                 if account_context is not None:
                     run_kwargs["account_context"] = account_context
+                if preview is not None:
+                    run_kwargs["cleanup_preview"] = preview
                 payload = run_action(action, params, **run_kwargs)
                 if not isinstance(payload, dict):
                     raise RuntimeError("run_action 返回值无效")
@@ -779,7 +798,9 @@ class JobRunner:
                         log = final_log
                 incoming = payload.get("result")
                 current = self.get_status()
-                if isinstance(incoming, dict):
+                if action == "clear_follows" and isinstance(incoming, dict):
+                    result = incoming
+                elif isinstance(incoming, dict):
                     merged = dict(current.result or {})
                     merged.update(incoming)
                     result = merged
@@ -793,8 +814,11 @@ class JobRunner:
                     message=message,
                     log=log,
                     result=result,
-                    error_kind=None if state == "success" else "business",
+                    error_kind=None if action_ok else (
+                        "business_partial" if result and result.get("partial_failure") else "business"
+                    ),
                     started_mono=started_mono,
+                    cleanup_preview=preview,
                 )
             except LoginCancelledError:
                 self._apply_terminal(
@@ -806,7 +830,27 @@ class JobRunner:
                     error_kind="cancelled",
                     started_mono=started_mono,
                 )
+            except TripleParticipateFailed as exc:
+                logger.warning("三连参与未完成 job_id=%s dynamic_id=%s", job_id, exc.failed_dynamic_id)
+                result = {
+                    **(self.get_status().result or {}),
+                    "partial_failure": True,
+                    "failed_dynamic_id": exc.failed_dynamic_id,
+                    "completed": exc.completed,
+                    "outcome_unknown": any(item.get("outcome_unknown") for item in exc.completed),
+                    "receipt_incomplete": any(item.get("receipt_incomplete") for item in exc.completed),
+                }
+                log = "\n\n".join(
+                    f"{item.get('activity_title') or item.get('dynamic_id')}\n{format_participation_log(item)}"
+                    for item in exc.completed
+                )
+                self._apply_terminal(
+                    job_id, state="error", message=friendly_error(exc),
+                    log=sanitize_log(log) or friendly_error(exc), result=result,
+                    error_kind="business_partial", started_mono=started_mono,
+                )
             except Exception as exc:
+                checkpoint = interrupted_cleanup(self.get_status().result) if action == "clear_follows" else None
                 if (cancel_event and cancel_event.is_set()) or _is_cancel_exception(exc):
                     cancel_msg = str(exc) if _is_cancel_exception(exc) else "任务已取消"
                     self._apply_terminal(
@@ -814,30 +858,20 @@ class JobRunner:
                         state="cancelled",
                         message=cancel_msg,
                         log=sanitize_log(str(exc)) or cancel_msg,
-                        result=None,
+                        result=checkpoint,
                         error_kind="cancelled",
                         started_mono=started_mono,
                     )
                     return
                 logger.exception("任务失败 job_id=%s action=%s", job_id, action)
-                result = None
+                result = checkpoint
                 if action == "login":
                     current = self.get_status()
                     result = dict(current.result or {})
                     result["login_phase"] = "error"
-                elif isinstance(exc, TripleParticipateFailed):
-                    # 三连部分失败：保留已完成活动摘要（partial_failure 语义，
-                    # 外部副作用不可回滚，UI 需要知道哪些活动实际完成了）
-                    result = {
-                        "partial_failure": True,
-                        "failed_dynamic_id": exc.failed_dynamic_id,
-                        "completed": exc.completed,
-                    }
                 # error_kind 区分业务部分失败与内部程序异常（避免污染内部错误统计）
                 if isinstance(exc, (JobIdentityMismatch, AccountContextUnavailable)):
                     error_kind = "identity"
-                elif isinstance(exc, TripleParticipateFailed):
-                    error_kind = "business_partial"
                 else:
                     error_kind = "internal"
                 self._apply_terminal(

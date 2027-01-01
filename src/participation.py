@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Literal
 
 from src.bilibili_auth import require_login
-from src.bilibili_client import BilibiliClient
+from src.bilibili_client import BilibiliClient, WriteOutcomeUnknown, api_code
 from src.lottery_actions import (
     ACTION_INTERVAL_SEC,
     DEFAULT_PARTICIPATE_TEXT,
+    PARTICIPATION_STEPS,
+    ActionName,
     ActionResult,
     execute_full_participation,
     follow_user,
     is_following,
+    unconfirmed_state,
     resolve_sender_uid,
-    _api_code,
 )
 from src.lottery_api import (
     fetch_dynamic_detail,
@@ -22,11 +25,8 @@ from src.lottery_api import (
     fetch_notice_for_reserve,
     is_upower_dynamic,
 )
-from sqlmodel import col, select
-
 from src.db.activity_codec import activity_dict_to_row, row_to_activity_dict
-from src.db.json_cols import dumps_json
-from src.db.models import ActivityRow, ParticipationActionRow, ParticipationRow
+from src.db.models import ActivityRow, ParticipationRow
 from src.db.session import session_scope
 from src.db.uids import participation_uid
 from src.participation_log import (
@@ -34,12 +34,14 @@ from src.participation_log import (
     ParticipationOutcome,
     participation_succeeded,
     serialize_actions,
-    _MAX_ENTRIES_PER_UID,
+    store_action_record,
 )
 from src.user_data_lock import user_data_thread_lock
 from src.participate_text import resolve_participate_text_for_activity
 from src.lottery_classifier import PARTICIPATABLE_TYPES
 from src.sources.common import is_valid_dynamic_id, opus_link
+
+logger = logging.getLogger(__name__)
 
 RESERVE_CLICK_URL = "https://api.bilibili.com/x/dynamic/feed/reserve/click"
 RESERVE_RESERVED_STATUS = 2
@@ -54,6 +56,10 @@ def _require_login_for_client(client: BilibiliClient) -> tuple[str, int]:
         return client.require_login()
     return require_login()
 
+class ParticipationStopped(ValueError):
+    """在步骤之间停止，已确认的动作仍须进入台账和任务回执。"""
+
+
 @dataclass
 class ParticipateResult:
     dynamic_id: str
@@ -63,6 +69,7 @@ class ParticipateResult:
     action_text: str
     actions: list[ActionResult]
     context_snapshot: dict[str, Any]
+    receipt_incomplete: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -73,6 +80,7 @@ class ParticipateResult:
             "action_text": self.action_text,
             "actions": serialize_actions(self.actions),
             "context_snapshot": self.context_snapshot,
+            **({"receipt_incomplete": True} if self.receipt_incomplete else {}),
         }
 
 
@@ -115,47 +123,18 @@ def record_participation_outcome_unlocked(
     account_uid: str | int | None = None,
     mark_joined: bool,
 ) -> None:
-    """在单个 DB 事务内落盘一次参与结果，保证三表一致。
+    """在同一事务内记录动作及独立的清理归属，再按需更新参与状态。
 
-    (a) participation_actions 动作日志（复用 ParticipationActionRow 构造，含按 uid 裁剪）；
-    (b) participations 置为已参加（uid + dynamic_id 复合主键 upsert）；
-    (c) activities 活动状态置为已参加（与 mark_enriched_joined 相同的写入结果）。
-
-    调用方须持有 user_data_thread_lock（仅进程内线程互斥）。任一子步骤抛错时整体回滚，
-    避免此前多次独立提交造成的部分写入不一致。仅在 mark_joined 时写入
-    participations 与 activities（动作日志始终写入）。
+    调用方须持有 user_data_thread_lock。整场失败也保留已确认动作的归属。
+    仅 mark_joined 时更新账号参与记录，只有旧式未绑定账号的调用才更新共享活动。
+    任何一步失败均回滚本次本地事务。
     """
     explicit_account = account_uid is not None
     uid = str(account_uid) if explicit_account else participation_uid()
     dynamic_id = str(record.dynamic_id or "").strip()
     now = int(time.time())
     with session_scope() as session:
-        # (a) 动作日志
-        session.add(
-            ParticipationActionRow(
-                uid=uid,
-                recorded_at=int(record.recorded_at),
-                dynamic_id=dynamic_id,
-                lottery_type=str(record.lottery_type or ""),
-                status=str(record.status or ""),
-                message=str(record.message or ""),
-                action_text=str(record.action_text or ""),
-                actions_json=dumps_json(record.actions or []),
-                context_snapshot_json=dumps_json(record.context_snapshot or {}),
-            )
-        )
-        session.flush()
-        rows = session.exec(
-            select(ParticipationActionRow)
-            .where(ParticipationActionRow.uid == uid)
-            .order_by(
-                col(ParticipationActionRow.recorded_at).desc(),
-                col(ParticipationActionRow.id).desc(),
-            )
-        ).all()
-        for stale in rows[_MAX_ENTRIES_PER_UID:]:
-            session.delete(stale)
-
+        store_action_record(session, uid, record)
         if not mark_joined or not dynamic_id:
             return
 
@@ -221,12 +200,18 @@ def _persist_result(
         actions=serialize_actions(result.actions),
         context_snapshot=result.context_snapshot,
     )
-    with user_data_thread_lock():
-        record_participation_outcome_unlocked(
-            record,
-            account_uid=account_uid,
-            mark_joined=joined,
-        )
+    try:
+        with user_data_thread_lock():
+            record_participation_outcome_unlocked(
+                record,
+                account_uid=account_uid,
+                mark_joined=joined,
+            )
+    except Exception as exc:
+        # 本地事务回滚无法撤销平台动作。保留原始回执，异常文本可能含 SQL 参数。
+        logger.error("参与记录保存失败 dynamic_id=%s type=%s", result.dynamic_id, type(exc).__name__)
+        result.receipt_incomplete = True
+        result.message += "。本机参与记录保存未确认，请先核对平台记录，勿重复提交。"
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -269,6 +254,16 @@ def _resolve_action_text(
         "participate_text_source": "custom",
         "participate_text_pool_size": 0,
     }
+
+
+def _failed_action(name: ActionName, exc: RuntimeError) -> ActionResult:
+    extra = {"outcome_unknown": True} if isinstance(exc, WriteOutcomeUnknown) else None
+    return ActionResult(name, False, str(exc).strip() or "操作失败", extra)
+
+
+def _completion_message(actions: list[ActionResult], message: str) -> str:
+    skipped = sum(bool((a.extra or {}).get("skipped")) for a in actions)
+    return f"已满足参与条件（跳过 {skipped} 项）" if skipped else message
 
 
 def participate_five_action_lottery(
@@ -337,15 +332,19 @@ def participate_five_action_lottery(
             return result
         sender_uid = int(notice.get("sender_uid") or 0) or None
 
+    actions: list[ActionResult] = []
     try:
-        actions, context = execute_full_participation(
+        _, context = execute_full_participation(
             client,
             dynamic_id=dynamic_id,
             sender_uid=sender_uid,
             action_text=text,
             on_step=on_step,
+            actions=actions,
         )
-    except RuntimeError as exc:
+    except Exception as exc:
+        if isinstance(exc, WriteOutcomeUnknown):
+            actions.append(_failed_action(PARTICIPATION_STEPS[len(actions)], exc))
         message = str(exc).strip() or "参与失败"
         if "无法获取动态详情" in message:
             message = "无法获取动态详情，请稍后重试"
@@ -355,19 +354,22 @@ def participate_five_action_lottery(
             status="failed",
             message=message,
             action_text=text,
-            actions=[],
-            context_snapshot=_notice_snapshot(notice),
+            actions=actions,
+            context_snapshot={**_notice_snapshot(notice), **text_meta},
         )
         _persist_result(result=result, persist=persist, account_uid=account_uid)
+        if not isinstance(exc, (RuntimeError, ParticipationStopped)):
+            raise
         return result
 
     if participation_succeeded(actions, lottery_type=lottery_type):
         status: ParticipationOutcome = "joined"
         comment = next((item for item in actions if item.action == "comment"), None)
         if lottery_type == "互动抽奖" and comment and not comment.ok:
+            comment.extra = {**(comment.extra or {}), "optional": True}
             message = "核心操作已完成（评论受限，已视为参与成功）"
         else:
-            message = "五项操作均已完成" if lottery_type == "转发抽奖" else "核心操作均已完成"
+            message = _completion_message(actions, "五项操作均已完成" if lottery_type == "转发抽奖" else "核心操作均已完成")
     else:
         status = "failed"
         failed = [item for item in actions if not item.ok]
@@ -400,6 +402,8 @@ def _resolve_reserve_info(client: BilibiliClient, dynamic_id: str) -> dict[str, 
     reserve_id = reserve.get("rid")
     if not reserve_id:
         raise RuntimeError("动态中未找到预约组件 rid")
+    if str(button.get("status")) not in {"1", "2"}:
+        raise RuntimeError("预约状态未确认，未执行关注或预约")
     sender_uid: int | None
     try:
         sender_uid = resolve_sender_uid(item)
@@ -424,7 +428,7 @@ def _reserve_click(
     button_status: int,
 ) -> ActionResult:
     if button_status == RESERVE_RESERVED_STATUS:
-        return ActionResult("reserve", True, "已预约，跳过")
+        return ActionResult("reserve", True, "已预约，跳过", {"skipped": True})
 
     csrf, _ = _require_login_for_client(client)
     referer = opus_link(dynamic_id)
@@ -441,24 +445,18 @@ def _reserve_click(
         referer=referer,
         raise_on_code=False,
     )
-    code = _api_code(payload)
+    code = api_code(payload)
     if code == 0:
-        data = payload.get("data") or {}
-        final_status = int(data.get("final_btn_status") or 0)
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        final_status = str(data.get("final_btn_status") or "")
         toast = str(data.get("toast") or "")
-        if final_status == RESERVE_RESERVED_STATUS:
-            return ActionResult("reserve", True, toast or "预约成功")
-        if "预约成功" in toast or "已参与" in toast:
-            return ActionResult("reserve", True, toast)
         if "取消" in toast:
-            return ActionResult("reserve", False, toast or "预约操作被取消")
-        return ActionResult(
-            "reserve",
-            False,
-            toast or f"预约结果未确认（status={final_status}）",
-        )
+            return ActionResult("reserve", False, toast)
+        if final_status == str(RESERVE_RESERVED_STATUS) or (not final_status and toast in {"预约成功", "已参与"}):
+            return ActionResult("reserve", True, toast or "预约成功")
+        return ActionResult("reserve", False, "预约结果未知，请在平台核实", {"outcome_unknown": True})
     message = str(payload.get("message") or payload.get("msg") or "")
-    if "已预约" in message:
+    if "已预约" in message and "取消" not in message:
         return ActionResult("reserve", True, "已预约")
     return ActionResult("reserve", False, f"code={code} {message}".strip())
 
@@ -536,12 +534,15 @@ def participate_reserve_lottery(
         on_step(1, total_steps, f"正在关注（1/{total_steps}）", "follow")
     try:
         csrf, _ = _require_login_for_client(client)
-        if is_following(client, uid=sender_uid, referer=referer):
-            follow_action = ActionResult("follow", True, f"uid={sender_uid} 已关注，跳过")
+        followed = is_following(client, uid=sender_uid, referer=referer)
+        if followed is None:
+            follow_action = unconfirmed_state("follow")
+        elif followed:
+            follow_action = ActionResult("follow", True, f"uid={sender_uid} 已关注，跳过", {"skipped": True})
         else:
             follow_action = follow_user(client, uid=sender_uid, csrf=csrf, referer=referer)
     except RuntimeError as exc:
-        follow_action = ActionResult("follow", False, str(exc).strip() or "关注失败")
+        follow_action = _failed_action("follow", exc)
 
     actions: list[ActionResult] = [follow_action]
     snapshot = _context_snapshot(
@@ -571,20 +572,32 @@ def participate_reserve_lottery(
 
     time.sleep(ACTION_INTERVAL_SEC)
 
-    if on_step:
-        on_step(2, total_steps, f"正在预约（2/{total_steps}）", "reserve")
-    reserve_action = _reserve_click(
-        client,
-        dynamic_id=dynamic_id,
-        reserve_id=reserve_info["reserve_id"],
-        reserve_total=reserve_info["reserve_total"],
-        button_status=reserve_info["button_status"],
-    )
+    try:
+        if on_step:
+            on_step(2, total_steps, f"正在预约（2/{total_steps}）", "reserve")
+        reserve_action = _reserve_click(
+            client,
+            dynamic_id=dynamic_id,
+            reserve_id=reserve_info["reserve_id"],
+            reserve_total=reserve_info["reserve_total"],
+            button_status=reserve_info["button_status"],
+        )
+    except RuntimeError as exc:
+        reserve_action = _failed_action("reserve", exc)
+    except Exception as exc:
+        result = ParticipateResult(
+            dynamic_id=dynamic_id, lottery_type="预约抽奖", status="failed",
+            message=str(exc), action_text="", actions=actions, context_snapshot=snapshot,
+        )
+        _persist_result(result=result, persist=persist, account_uid=account_uid)
+        if isinstance(exc, ParticipationStopped):
+            return result
+        raise
     actions.append(reserve_action)
 
     if participation_succeeded(actions, lottery_type="预约抽奖"):
         status: ParticipationOutcome = "joined"
-        message = "关注与预约均已完成"
+        message = _completion_message(actions, "关注与预约均已完成")
     else:
         status = "failed"
         message = reserve_action.detail if not reserve_action.ok else "部分操作失败"

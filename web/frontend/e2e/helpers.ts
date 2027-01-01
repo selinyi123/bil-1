@@ -7,7 +7,10 @@ export async function setE2EState(
   request: APIRequestContext,
   state: { account?: E2EAccount; llm?: E2ELlm },
 ): Promise<void> {
-  const response = await request.post("/api/testing/e2e-state", { data: state });
+  // 每个用例独立初始化，避免复用上一个浏览器用例结束时已关闭的本地连接。
+  const response = await request.post("/api/testing/e2e-state", {
+    data: state, headers: { Connection: "close" },
+  });
   expect(response.ok(), `e2e-state failed: ${response.status()}`).toBeTruthy();
   const body = await response.json();
   expect(body.ok).toBeTruthy();
