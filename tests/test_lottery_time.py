@@ -9,6 +9,7 @@ from src.lottery_time import (
     is_activity_past_end,
     is_relative_lottery_time_text,
     lottery_time_text,
+    migrate_lottery_time_fields,
     normalize_lottery_time_text,
 )
 
@@ -88,6 +89,22 @@ def test_old_activity_does_not_reopen_after_new_year() -> None:
         assert is_activity_past_end(item, now=int(now.timestamp()))
     assert normalize_lottery_time_text("2025年1月2日", ref=ref) == "2025-01-02 00:00"
     assert normalize_lottery_time_text("下周三", ref=ref) == "2025-01-08 00:00"
+
+
+def test_january_draw_recorded_in_december() -> None:
+    ref = datetime(2026, 12, 30, tzinfo=BEIJING_TZ)
+    now = datetime(2027, 1, 2, tzinfo=BEIJING_TZ)
+    for text in ("1月8日", "预计1月8日", "1.8", "预计1.8"):
+        item = {"enriched_at": int(ref.timestamp()), "conditions": {"lottery_time_text": text}}
+        assert lottery_time_text(item) == "2027-01-08 00:00"
+        assert not is_activity_past_end(item, now=int(now.timestamp()))
+        assert migrate_lottery_time_fields(item)
+        assert item["lottery_time"] == int(datetime(2027, 1, 8, tzinfo=BEIJING_TZ).timestamp())
+        assert lottery_time_text(item) == "2027-01-08 00:00"
+        assert not migrate_lottery_time_fields(item)
+    assert normalize_lottery_time_text("2026年1月8日", ref=ref) == "2026-01-08 00:00"
+    assert normalize_lottery_time_text("12月28号", ref=ref) == "2026-12-28 00:00"
+    assert normalize_lottery_time_text("1月8日", ref=now) == "2027-01-08 00:00"
 
 
 def test_format_timestamp_beijing() -> None:

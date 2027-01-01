@@ -157,14 +157,20 @@ def normalize_lottery_time_text(text: str, *, ref: datetime | None = None) -> st
         ),
     ]
 
-    default_year = (ref or datetime.now(BEIJING_TZ)).year
+    def inferred_year(month: int) -> int:
+        if ref is None:
+            return datetime.now(BEIJING_TZ).year
+        if ref.month == 12 and month == 1:
+            return ref.year + 1
+        return ref.year
+
     for pattern, kind in patterns:
         match = pattern.match(raw)
         if not match:
             continue
         groups = match.groupdict()
-        year = int(groups.get("year") or default_year)
         month = int(groups["month"])
+        year = int(groups.get("year") or inferred_year(month))
         day = int(groups["day"])
         hour = int(groups.get("hour") or 0)
         minute = int(groups.get("minute") or 0)
@@ -182,8 +188,8 @@ def normalize_lottery_time_text(text: str, *, ref: datetime | None = None) -> st
         raw,
     )
     if loose:
-        year = int(loose.group("year") or default_year)
         month = int(loose.group("month"))
+        year = int(loose.group("year") or inferred_year(month))
         day = int(loose.group("day"))
         clock = _parse_clock(raw)
         if clock:
@@ -193,8 +199,8 @@ def normalize_lottery_time_text(text: str, *, ref: datetime | None = None) -> st
 
     dot_loose = re.search(r"(\d{1,2})\.(\d{1,2})", raw)
     if dot_loose:
-        year = default_year
         month = int(dot_loose.group(1))
+        year = inferred_year(month)
         day = int(dot_loose.group(2))
         clock = _parse_clock(raw)
         if clock:
