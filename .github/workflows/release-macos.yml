@@ -42,7 +42,7 @@ jobs:
           for kind in zip dmg; do
             bundle="$RUNNER_TEMP/$kind/Binggo.app"
             codesign --verify --deep --strict "$bundle"
-            lipo -verify_arch arm64 "$bundle/Contents/MacOS/Binggo"
+            lipo "$bundle/Contents/MacOS/Binggo" -verify_arch arm64
             python packaging/smoke_release.py "$bundle/Contents/MacOS/Binggo"
           done
 

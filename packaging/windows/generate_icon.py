@@ -31,7 +31,6 @@ def main(output: Path = OUT_PATH) -> None:
         sizes=[(size, size) for size in sizes],
         append_images=images[:-1],
     )
-    print(f"已生成: {output}")
 
 
 if __name__ == "__main__":

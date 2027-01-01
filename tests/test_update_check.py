@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import re
 import runpy
+from contextlib import redirect_stdout
 from pathlib import Path
 
 import httpx
@@ -38,8 +40,9 @@ def test_all_distribution_entries_use_the_project_repository():
 def test_windows_icon_includes_small_and_large_sizes(tmp_path):
     folder = Path(__file__).resolve().parents[1] / "packaging/windows"
     generate = runpy.run_path(str(folder / "generate_icon.py"))["main"]
-    output = tmp_path / "binggo.ico"
-    generate(output)
+    output = tmp_path / "图标.ico"
+    with io.TextIOWrapper(io.BytesIO(), encoding="cp1252") as log, redirect_stdout(log):
+        generate(output)
     for path in (output, folder / "binggo.ico"):
         with Image.open(path) as image:
             assert image.ico.sizes() == {(n, n) for n in (16, 24, 32, 48, 64, 128, 256)}
