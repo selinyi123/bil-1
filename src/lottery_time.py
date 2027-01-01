@@ -34,10 +34,6 @@ def format_timestamp(ts: int | None) -> str:
         return ""
 
 
-def _default_year() -> int:
-    return datetime.now(BEIJING_TZ).year
-
-
 def _compose(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> str:
     return f"{year:04d}-{month:02d}-{day:02d} {hour:02d}:{minute:02d}"
 
@@ -161,12 +157,13 @@ def normalize_lottery_time_text(text: str, *, ref: datetime | None = None) -> st
         ),
     ]
 
+    default_year = (ref or datetime.now(BEIJING_TZ)).year
     for pattern, kind in patterns:
         match = pattern.match(raw)
         if not match:
             continue
         groups = match.groupdict()
-        year = int(groups.get("year") or _default_year())
+        year = int(groups.get("year") or default_year)
         month = int(groups["month"])
         day = int(groups["day"])
         hour = int(groups.get("hour") or 0)
@@ -185,7 +182,7 @@ def normalize_lottery_time_text(text: str, *, ref: datetime | None = None) -> st
         raw,
     )
     if loose:
-        year = int(loose.group("year") or _default_year())
+        year = int(loose.group("year") or default_year)
         month = int(loose.group("month"))
         day = int(loose.group("day"))
         clock = _parse_clock(raw)
@@ -196,7 +193,7 @@ def normalize_lottery_time_text(text: str, *, ref: datetime | None = None) -> st
 
     dot_loose = re.search(r"(\d{1,2})\.(\d{1,2})", raw)
     if dot_loose:
-        year = _default_year()
+        year = default_year
         month = int(dot_loose.group(1))
         day = int(dot_loose.group(2))
         clock = _parse_clock(raw)

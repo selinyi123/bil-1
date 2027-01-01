@@ -30,7 +30,7 @@ def test_ambiguous_write_is_not_replayed(isolated_home, monkeypatch, method, fai
     monkeypatch.setattr("src.bilibili_client.acquire_bilibili_request_slot", lambda: None)
     with BilibiliClient(warmup=False) as client:
         with pytest.raises(RuntimeError, match="结果未知") as err:
-            getattr(client, method)("https://example.invalid/write", {}, raise_on_code=False)
+            getattr(client, method)("https://api.bilibili.com/test-write", {}, raise_on_code=False)
     assert "sensitive" not in str(err.value)
     assert calls == ["POST"]
 
@@ -45,7 +45,7 @@ def test_only_explicit_business_throttling_allows_backoff(isolated_home, monkeyp
     monkeypatch.setattr("src.bilibili_client.acquire_bilibili_request_slot", lambda: None)
     with BilibiliClient(warmup=False) as client:
         post = getattr(client, method)
-        url = "https://example.invalid/write"
+        url = "https://api.bilibili.com/test-write"
         assert post(url, {})["code"] == 0
         assert post(url, {}, raise_on_code=False)["code"] == 22014
         with pytest.raises(RuntimeError, match="-352"):
