@@ -46,6 +46,11 @@ body:not(.job-running) .backup-busy { display: none; }
 #backup-report thead { color: var(--foreground-muted); background: var(--table-head-bg); }
 #backup-description { font-size: 13px; margin-top: 8px; }
 
+@media (min-width: 991px) and (max-width: 1190px) {
+  .backup-controls { flex-wrap: wrap; row-gap: 4px; }
+  #backup-details { order: 1; flex-basis: 100%; }
+}
+
 @media (max-width: 990px) {
   .db-backups { padding: 18px 20px; }
   .backup-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

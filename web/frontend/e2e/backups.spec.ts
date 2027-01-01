@@ -99,11 +99,10 @@ test("running jobs allow list refresh but block both backup actions", async ({ p
   await expect(page.locator("#backup-rehearse")).toBeEnabled();
 });
 
-test("small screens keep the snapshot type, account breakdown and controls legible", async ({ page, request }) => {
-  const stored = await request.post("/api/backups");
-  expect(stored.ok()).toBeTruthy();
+test("small screens keep the snapshot type, account breakdown and controls legible", async ({ page }) => {
   const backup = {
-    ...(await stored.json()), kind: "upgrade", schema_version: 4,
+    id: "1798642504000000000-upgrade-4-" + "8".repeat(64),
+    kind: "upgrade", schema_version: 4, size_bytes: 1_073_000_000,
     created_at: new Date(2026, 11, 30, 22, 55, 4).getTime() / 1000,
   };
   await page.route("**/api/backups", route => route.fulfill({ json: [backup] }));
@@ -122,7 +121,7 @@ test("small screens keep the snapshot type, account breakdown and controls legib
   await expect(page.locator("#backup-details")).toContainText(backup.id.slice(-6));
   await expect(page.locator("#backup-report tbody tr")).toHaveCount(2);
   await expect(page.getByText("旧版未归属", { exact: true })).toBeVisible();
-  for (const width of [320, 390, 768, 1024]) {
+  for (const width of [320, 390, 768, 990, 991, 1024, 1190, 1191]) {
     await page.setViewportSize({ width, height: 800 });
     const layout = await page.locator(".db-backups").evaluate(panel => {
       const select = panel.querySelector("select")!;
@@ -135,9 +134,12 @@ test("small screens keep the snapshot type, account breakdown and controls legib
       return {
         panel: panel.scrollWidth <= panel.clientWidth,
         labels: [...panel.querySelectorAll("button")].every(btn => btn.scrollWidth <= btn.clientWidth),
-        selection: requiredWidth > 0 && select.clientWidth >= requiredWidth,
+        available: select.clientWidth,
+        requiredWidth,
       };
     });
-    expect(layout, `width=${width}`).toEqual({ panel: true, labels: true, selection: true });
+    expect(layout, `width=${width}`).toMatchObject({ panel: true, labels: true });
+    expect(layout.requiredWidth).toBeGreaterThan(0);
+    expect(layout.available, `width=${width}`).toBeGreaterThanOrEqual(layout.requiredWidth);
   }
 });
