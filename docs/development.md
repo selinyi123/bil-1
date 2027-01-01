@@ -10,7 +10,7 @@
 | 工具 | 本机路径/版本 |
 |---|---|
 | Python | 3.12（当前验证 3.12.10）：C:\Users\Administrator\AppData\Local\Programs\Python\Python312 |
-| Node.js/npm | Node 20+（以 web/frontend/package-lock.json 为准）：D:\WORK\Project Environment\NodeJS |
+| Node.js/npm | Node 24（以 web/frontend/package-lock.json 为准）：D:\WORK\Project Environment\NodeJS |
 | PyInstaller | 当前命令版本 6.22.0（以 spec 与构建脚本为准）：Python 环境 Scripts\pyinstaller.exe |
 | Inno Setup | ISCC 6（不得在 installer.iss 手写版本）：D:\WORK\Project Environment\InnoSetup\ISCC.exe |
 | code-review-graph | 仅仓库已有 .code-review-graph 且工具可用时运行：D:\WORK\Project Environment\code-review-graph |

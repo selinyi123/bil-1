@@ -29,7 +29,10 @@ def test_all_distribution_entries_use_the_project_repository():
     for os_name in ("windows", "macos"):
         spec = (root / f"packaging/{os_name}/binggo.spec").read_text(encoding="utf-8")
         configs = re.findall(r'root / "config" / "([^"]+)"', spec)
-        assert configs and all((root / "config" / name).is_file() and name.endswith(".example") for name in configs)
+        assert configs and sorted(configs) == sorted(path.name for path in (root / "config").glob("*.example"))
+    spec_mac = (root / "packaging/macos/binggo.spec").read_text(encoding="utf-8")
+    assert 'Path(SPECPATH).resolve() / "binggo.icns"' in spec_mac
+    assert (root / "packaging/macos/binggo.icns").is_file()
 
 
 def test_windows_icon_includes_small_and_large_sizes(tmp_path):

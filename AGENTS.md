@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 # 产物：dist/Binggo/（目录）、Binggo-Portable-win64.zip、Binggo-Setup-win64.exe
 # ISCC 路径：D:\WORK\Project Environment\InnoSetup\ISCC.exe（build.ps1 已含搜索）
 
-# 环境：Python 3.12 / Node 20+ / PyInstaller 6 / Inno Setup 6
+# 环境：Python 3.12 / Node 24 / PyInstaller 6 / Inno Setup 6
 # Node 不在 PATH 时：$env:PATH = "D:\WORK\Project Environment\NodeJS;...;$env:PATH"
 ```
 

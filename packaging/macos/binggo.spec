@@ -7,7 +7,7 @@ from PyInstaller.utils.hooks import collect_submodules
 
 block_cipher = None
 root = Path(SPECPATH).resolve().parents[1]
-icon_path = Path(SPECPATH).resolve().parent / "binggo.icns"
+icon_path = Path(SPECPATH).resolve() / "binggo.icns"
 
 # 与 Windows 同等 datas（仅 example，不含密钥与预填种子）
 datas = [
@@ -15,6 +15,11 @@ datas = [
     (str(root / "web" / "static" / "favicon.svg"), "web/static"),
     (str(root / "config" / "cookies.txt.example"), "config"),
     (str(root / "config" / "llm.env.example"), "config"),
+    (str(root / "config" / "manual_dyids.txt.example"), "config"),
+    (str(root / "config" / "topic_tags.txt.example"), "config"),
+    (str(root / "config" / "api_sources.txt.example"), "config"),
+    (str(root / "config" / "notify.json.example"), "config"),
+    (str(root / "config" / "participate_enhance.json.example"), "config"),
 ]
 
 hiddenimports = [
@@ -98,7 +103,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(icon_path) if icon_path.exists() else None,
+    icon=str(icon_path),
 )
 
 coll = COLLECT(
@@ -115,7 +120,7 @@ coll = COLLECT(
 app = BUNDLE(
     coll,
     name="Binggo.app",
-    icon=str(icon_path) if icon_path.exists() else None,
+    icon=str(icon_path),
     bundle_identifier="com.bilibinggo.app",
     info_plist={
         "NSHighResolutionCapable": True,

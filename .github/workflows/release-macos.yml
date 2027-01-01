@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-14
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.release.assets.*.name, 'Binggo-macOS-arm64.zip') || !contains(github.event.release.assets.*.name, 'Binggo-macOS-arm64.dmg')
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,18 +24,34 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: web/frontend/package-lock.json
 
       - name: Build macOS arm64 zip + dmg
         run: python packaging/macos/build.py
 
+      - name: Verify both packaged applications on Apple Silicon
+        run: |
+          set -eu
+          ditto -x -k dist/Binggo-macOS-arm64.zip "$RUNNER_TEMP/zip"
+          test -x "$RUNNER_TEMP/zip/BinggoPortable.command"
+          hdiutil verify dist/Binggo-macOS-arm64.dmg
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/dmg" dist/Binggo-macOS-arm64.dmg
+          trap 'hdiutil detach "$RUNNER_TEMP/dmg"' EXIT
+          for kind in zip dmg; do
+            bundle="$RUNNER_TEMP/$kind/Binggo.app"
+            codesign --verify --deep --strict "$bundle"
+            lipo -verify_arch arm64 "$bundle/Contents/MacOS/Binggo"
+            python packaging/smoke_release.py "$bundle/Contents/MacOS/Binggo"
+          done
+
       - name: Upload workflow artifacts
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: binggo-macos-${{ github.sha }}
+          if-no-files-found: error
           path: |
             dist/Binggo-macOS-arm64.zip
             dist/Binggo-macOS-arm64.dmg
@@ -43,6 +60,7 @@ jobs:
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
+          overwrite_files: false
           files: |
             dist/Binggo-macOS-arm64.zip
             dist/Binggo-macOS-arm64.dmg

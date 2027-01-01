@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   build-windows:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.release.assets.*.name, 'Binggo-Portable-win64.zip') || !contains(github.event.release.assets.*.name, 'Binggo-Setup-win64.exe')
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -23,7 +24,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: web/frontend/package-lock.json
 
@@ -34,11 +35,28 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/build.ps1
 
+      - name: Verify portable, clean install and reinstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $install = Join-Path $env:RUNNER_TEMP 'BinggoTest'
+          $portable = Join-Path $env:RUNNER_TEMP 'BinggoPortable'
+          Expand-Archive dist/Binggo-Portable-win64.zip $portable
+          python packaging/smoke_release.py "$portable\Binggo\Binggo.exe"
+          if ($LASTEXITCODE) { throw 'Portable startup failed' }
+          foreach ($pass in 1,2) {
+            $setup = Start-Process -FilePath dist/Binggo-Setup-win64.exe -WindowStyle Hidden -Wait -PassThru -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',"/DIR=""$install""")
+            if ($setup.ExitCode) { throw "Setup failed on pass $pass" }
+            python packaging/smoke_release.py "$install\Binggo.exe"
+            if ($LASTEXITCODE) { throw "Installed startup failed on pass $pass" }
+          }
+
       - name: Upload workflow artifacts
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: binggo-windows-${{ github.sha }}
+          if-no-files-found: error
           path: |
             dist/Binggo-Portable-win64.zip
             dist/Binggo-Setup-win64.exe
@@ -47,6 +65,7 @@ jobs:
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
+          overwrite_files: false
           files: |
             dist/Binggo-Portable-win64.zip
             dist/Binggo-Setup-win64.exe
